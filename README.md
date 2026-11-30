@@ -228,7 +228,7 @@ Una cadencia (Automatización) es una lista de pasos `{day, hour, title, message
 - **Variable**: `{{nombre}}` se reemplaza por el primer nombre del lead; sin nombre se omite.
 - **Por dónde sale**: el canal del lead (QR o Meta). Meta solo permite texto libre dentro de las 24 h posteriores a un mensaje del cliente, así que fuera de esa ventana el envío falla.
 - **Reintentos**: si un paso falla (canal caído, ventana de Meta) queda pendiente con el error en `last_error` y se reintenta en cada corrida; pasadas 12 h de su hora se omite.
-- **Salida del lead** (`status = cancelada`, `exit_reason`): `perdido` (etapa perdido / lead perdido o descartado), `chat_inactivo` (el chat dejó de estar activo) y `conversion` (llegó a "por depositar" o "venta", salvo que la cadencia tenga "Ignorar salida por conversión"). Al terminar todos los pasos queda `completada`.
+- **Salida del lead** (`status = cancelada`, `exit_reason`): `perdido` (etapa perdido / lead perdido o descartado), `chat_inactivo` (el chat dejó de estar activo) y `conversion` (llegó a "por depositar" o "venta", salvo que la cadencia tenga "Ignorar salida por conversión"). Además, cualquier mensaje del lead cancela todas sus inscripciones activas con `respondio` (trigger `followup_on_lead_reply`, migración `20261130200000`). Al terminar todos los pasos queda `completada`.
 - **En el chat**: cada mensaje queda guardado como `assistant` con `messages.by_automation = true`. No cuenta como respuesta humana en la alerta de lead sin respuesta.
 - Un solo paso por inscripción y corrida: el contador `current_step` se avanza antes de enviar para que dos corridas no repitan el mensaje.
 
