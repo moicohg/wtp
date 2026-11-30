@@ -209,6 +209,15 @@ const AVAIL_ETAPA_META = {
 };
 
 const AUTOMATION_TEMPLATES = {
+  silencio: {
+    label: 'Reactivar lead que no responde — 10 días',
+    description: 'Para el seguimiento automático por silencio: retoma la conversación con un mensaje distinto a los ~2, 5 y 10 días.',
+    steps: [
+      { day: 1, title: 'Retomar', hour: 10, message: 'Hola {{nombre}} 👋 ¿Pudiste revisar lo que conversamos? Si te quedó alguna duda, te la resuelvo por aquí.' },
+      { day: 4, title: 'Aportar valor', hour: 11, message: '{{nombre}}, te cuento que tenemos opciones nuevas que podrían encajar con lo que buscas. ¿Te comparto los detalles?' },
+      { day: 9, title: 'Cierre amable', hour: 10, message: '{{nombre}}, no quiero insistirte de más 🙂 Si más adelante retomas la búsqueda, escríbeme por aquí y te ayudo al toque.' },
+    ],
+  },
   webinar: {
     label: 'Webinar — 14 días',
     description: 'Seguimiento de invitación a webinar: invitación, recordatorio con beneficio, caso de éxito y last call.',
@@ -1609,7 +1618,85 @@ async function loadAutomations() {
   }
   state.automations = data ?? [];
   renderAutomationsList();
+  await loadFollowupSettings();
 }
+
+// ── Seguimiento automático por silencio ──────────────────────────────────────
+// Configuración por empresa en followup_settings. La inscripción y el paso a nutrición los hace
+// process_silence_followups() (automation-runner, cada 5 min); el aviso al asesor, lead-alerts.
+
+const followupToggle = document.getElementById('followup-toggle');
+const followupPill = document.getElementById('followup-pill');
+const followupDays = document.getElementById('followup-days');
+const followupAutomation = document.getElementById('followup-automation');
+const followupHint = document.getElementById('followup-hint');
+const followupStatus = document.getElementById('followup-status');
+const followupSaveBtn = document.getElementById('followup-save-btn');
+
+function renderFollowupHint() {
+  const on = followupToggle.checked;
+  followupPill.textContent = on ? 'Activo' : 'Inactivo';
+  followupPill.classList.toggle('is-on', on);
+  const a = state.automations.find((x) => x.id === followupAutomation.value);
+  const days = Number(followupDays.value);
+  if (!a) {
+    followupHint.textContent = 'Elige una cadencia. Si no tienes una, crea una con la plantilla "Reactivar lead que no responde".';
+  } else if (a.status !== 'activa') {
+    followupHint.textContent = `La cadencia "${a.name}" está en ${a.status || 'borrador'}: actívala para que salgan los mensajes.`;
+  } else {
+    followupHint.textContent = `Cuando el último mensaje sea nuestro y el lead lleve ${days} día${days === 1 ? '' : 's'} sin contestar, entra a "${a.name}". Solo aplica a canales QR (WhatsApp Business por Meta no permite escribir pasadas 24 h).`;
+  }
+}
+
+async function loadFollowupSettings() {
+  if (!followupToggle) return;
+  const { data, error } = await supabase.from('followup_settings').select('*').maybeSingle();
+  if (error) console.error('Error cargando followup_settings:', error.message);
+  const s = data ?? { silence_enabled: false, silence_days: 1, automation_id: null };
+  followupToggle.checked = s.silence_enabled;
+  if (![...followupDays.options].some((o) => o.value === String(s.silence_days))) {
+    followupDays.insertAdjacentHTML('beforeend', `<option value="${s.silence_days}">${s.silence_days} días</option>`);
+  }
+  followupDays.value = String(s.silence_days);
+  followupAutomation.innerHTML =
+    '<option value="">— Elige una cadencia —</option>' +
+    state.automations
+      .map((a) => `<option value="${a.id}">${escapeHtml(a.name)}${a.status === 'activa' ? '' : ` (${escapeHtml(a.status || 'borrador')})`}</option>`)
+      .join('');
+  followupAutomation.value = s.automation_id ?? '';
+  followupStatus.textContent = '';
+  followupStatus.className = 'settings-status';
+  renderFollowupHint();
+}
+
+[followupToggle, followupDays, followupAutomation].forEach((el) => el?.addEventListener('change', renderFollowupHint));
+
+followupSaveBtn?.addEventListener('click', async () => {
+  const automationId = followupAutomation.value || null;
+  if (followupToggle.checked && !automationId) {
+    followupStatus.textContent = 'Elige la cadencia antes de activarlo.';
+    followupStatus.className = 'settings-status err';
+    return;
+  }
+  followupStatus.textContent = 'Guardando…';
+  followupStatus.className = 'settings-status';
+  const { error } = await supabase.from('followup_settings').upsert(
+    {
+      organization_id: state.me.organization.id,
+      silence_enabled: followupToggle.checked,
+      silence_days: Number(followupDays.value) || 1,
+      automation_id: automationId,
+    },
+    { onConflict: 'organization_id' }
+  );
+  if (error) {
+    followupStatus.textContent = `Error: ${error.message}`;
+    followupStatus.className = 'settings-status err';
+    return;
+  }
+  followupStatus.textContent = 'Guardado ✓';
+  followupStatus.className = 'settings-status ok';
+});
 
 function renderAutomationsList() {
   if (!state.automations.length) {
@@ -1657,6 +1744,7 @@ automationsListEl?.addEventListener('click', async (ev) => {
   }
   state.automations = state.automations.filter((a) => a.id !== id);
   renderAutomationsList();
+  loadFollowupSettings(); // si era la cadencia del seguimiento, quedó sin cadencia
 });
 
 // Paso 1: elegir plantilla ------------------------------------------------
@@ -3801,6 +3889,13 @@ function leadAvatar(p) {
   return `<span class="lead-avatar" style="background:${colorFor(p.id)}">${p.nombre ? escapeHtml(initials(p.nombre)) : '#'}</span>`;
 }
 
+// Seguimiento automático por silencio: 'activo' = en la cadencia, 'nutricion' = la terminó sin responder.
+function leadSeguimientoTag(p) {
+  if (p.seguimiento === 'activo') return '<span class="lead-etapa" style="--tint:#0e7490" title="Inscrito solo en la cadencia por no responder">🔁 En seguimiento</span>';
+  if (p.seguimiento === 'nutricion') return '<span class="lead-etapa" style="--tint:#64748b" title="Terminó el seguimiento sin responder. Se avisa si vuelve a escribir.">❄️ Nutrición</span>';
+  return '';
+}
+
 function leadOrigenTag(p) {
   if (!p.origen) return '';
   const o = origenMeta(p.origen);
@@ -3827,7 +3922,7 @@ function renderLeadsList() {
           </div>
         </div>
         <div class="lead-row-tags">
-          ${leadOrigenTag(p)}
+          ${leadOrigenTag(p)}${leadSeguimientoTag(p)}
           <span class="lead-etapa" style="--tint:${et.color}">${et.icon} ${escapeHtml(et.label)}</span>
           <span class="badge badge-${p.label}">${p.label}</span>
           <span class="lead-score lead-score-${p.label}">${p.score}</span>
@@ -3853,7 +3948,7 @@ function renderLeadsKanban() {
           <div class="kanban-card-top">${leadAvatar(p)}<div class="kanban-card-name">${escapeHtml(p.nombre) || escapeHtml(p.phone)}</div>
             <span class="lead-score lead-score-${p.label}">${p.score}</span></div>
           <div class="kanban-card-sub">${p.nombre ? `${escapeHtml(p.phone)}` : ''}${meta ? `${p.nombre ? ' · ' : ''}${meta}` : ''}</div>
-          <div class="kanban-card-tags">${leadOrigenTag(p)}<span class="badge badge-${p.label}">${p.label}</span></div>
+          <div class="kanban-card-tags">${leadOrigenTag(p)}${leadSeguimientoTag(p)}<span class="badge badge-${p.label}">${p.label}</span></div>
           <div class="kanban-card-date">${fmtDate(p.updated_at)}</div>
         </div>`;
       })

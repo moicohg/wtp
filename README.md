@@ -228,11 +228,22 @@ Una cadencia (Automatización) es una lista de pasos `{day, hour, title, message
 - **Variable**: `{{nombre}}` se reemplaza por el primer nombre del lead; sin nombre se omite.
 - **Por dónde sale**: el canal del lead (QR o Meta). Meta solo permite texto libre dentro de las 24 h posteriores a un mensaje del cliente, así que fuera de esa ventana el envío falla.
 - **Reintentos**: si un paso falla (canal caído, ventana de Meta) queda pendiente con el error en `last_error` y se reintenta en cada corrida; pasadas 12 h de su hora se omite.
-- **Salida del lead** (`status = cancelada`, `exit_reason`): `perdido` (etapa perdido o descartado), `chat_inactivo` (el chat dejó de estar activo) y `conversion` (llegó a "por depositar" o "venta", salvo que la cadencia tenga "Ignorar salida por conversión"). Al terminar todos los pasos queda `completada`.
+- **Salida del lead** (`status = cancelada`, `exit_reason`): `perdido` (etapa perdido / lead perdido o descartado), `chat_inactivo` (el chat dejó de estar activo) y `conversion` (llegó a "por depositar" o "venta", salvo que la cadencia tenga "Ignorar salida por conversión"). Al terminar todos los pasos queda `completada`.
 - **En el chat**: cada mensaje queda guardado como `assistant` con `messages.by_automation = true`. No cuenta como respuesta humana en la alerta de lead sin respuesta.
 - Un solo paso por inscripción y corrida: el contador `current_step` se avanza antes de enviar para que dos corridas no repitan el mensaje.
 
 La **audiencia** de la cadencia (temperatura, etapa, score) todavía no inscribe leads sola: la inscripción es manual desde el chat.
+
+### Seguimiento automático por silencio
+
+Configurable por empresa en Automatización (tabla `followup_settings`; migración `20261130000000_seguimiento_por_silencio.sql`):
+
+- **Entrada**: si el último mensaje del chat es nuestro (bot, persona o cadencia) y el lead lleva `silence_days` días sin contestar, `process_silence_followups()` lo inscribe en la cadencia elegida (`automation_enrollments.source = 'silencio'`) y marca `prospects.seguimiento = 'activo'`. Lo llama `automation-runner` al inicio de cada corrida.
+- **Filtros**: solo canales QR (por Meta no se puede escribir fuera de la ventana de 24 h), chat activo, sin etapa por depositar/venta/perdido, no descartado, sin otra cadencia activa, y solo si el silencio empezó hace menos de `silence_days + 3` días (al activarlo no se escribe a todo el historial). Máximo 200 inscripciones por corrida.
+- **Si responde**: el trigger `followup_on_lead_reply` (en `messages`, para cualquier canal) cancela la inscripción con `exit_reason = 'respondio'`, limpia `seguimiento` y deja `aviso_reactivado`; `lead-alerts` avisa por WhatsApp a su asesor (o a los números de alerta de la empresa si el asesor no tiene teléfono).
+- **Nutrición**: si la cadencia termina y el lead sigue `silence_days` días más sin contestar, pasa a `seguimiento = 'nutricion'`. Si vuelve a escribir, se avisa igual.
+- Si la inscripción se cancela por otro motivo (venta, perdido, chat cerrado, a mano, o se borra la cadencia), el lead sale del seguimiento.
+- En Leads, la lista y el kanban muestran la etiqueta "🔁 En seguimiento" o "❄️ Nutrición".
 
 ---
 
@@ -277,7 +288,8 @@ Tablas principales (todas en `public`):
 | `catalog_files` | Archivos del Catálogo IA asignados a canales |
 | `custom_fields` | Definición de campos personalizados (los valores van en `prospects.custom_field_values`) |
 | `automations` | Definición de automatizaciones y su audiencia |
-| `automation_enrollments` | Leads inscritos en una cadencia (`activa` / `completada` / `cancelada`). Tabla hija de `prospects`; una sola inscripción activa por lead y cadencia |
+| `automation_enrollments` | Leads inscritos en una cadencia (`activa` / `completada` / `cancelada`). Tabla hija de `prospects`; una sola inscripción activa por lead y cadencia. `source`: `manual` (botón ⚡) o `silencio` (seguimiento automático) |
+| `followup_settings` | Seguimiento automático por silencio: activo, días de silencio y cadencia (una fila por empresa) |
 | `prospect_stage_log` | Cuándo un lead pasó a `por_depositar` o `venta` (lo escribe un trigger de `prospects.etapa`). Tabla hija de `prospects` |
 | `metric_targets` / `metric_spend` / `metric_adjustments` | Metas por etapa y alertas (una fila por empresa), inversión mensual y ajustes manuales del embudo (ver [Métricas](#métricas)) |
 | `agent_status_log` | Historial de estados de cada vendedor |

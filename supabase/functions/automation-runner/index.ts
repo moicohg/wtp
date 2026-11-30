@@ -92,7 +92,8 @@ async function endEnrollment(id: string, status: 'completada' | 'cancelada', rea
 
 // Motivo de salida del lead, o null si sigue en la cadencia.
 function exitReason(d: DueStep): string | null {
-  if (d.etapa === 'perdido' || d.label === 'DESCARTADO') return 'perdido';
+  // El panel guarda 'lead_perdido'; datos más viejos, 'perdido'.
+  if (d.etapa === 'perdido' || d.etapa === 'lead_perdido' || d.label === 'DESCARTADO') return 'perdido';
   if (d.estado !== 'activo') return 'chat_inactivo';
   if (!d.ignore_exit && (d.etapa === 'por_depositar' || d.etapa === 'venta')) return 'conversion';
   return null;
@@ -103,6 +104,14 @@ Deno.serve(async (req: Request) => {
   if (!secret || req.headers.get('x-cron-secret') !== secret) {
     return new Response('Unauthorized', { status: 401 });
   }
+
+  // Seguimiento por silencio (migración 20261130000000): pasa a nutrición a quien terminó la cadencia
+  // sin responder e inscribe a los leads que acaban de cumplir los días de silencio. Va antes de
+  // due_automation_steps para que las inscripciones nuevas ya entren en esta corrida.
+  let followups: unknown = null;
+  const { data: fu, error: fuError } = await supabase.rpc('process_silence_followups');
+  if (fuError) console.error('[automation-runner] seguimiento por silencio falló:', fuError.message);
+  else followups = fu;
 
   const { data, error } = await supabase.rpc('due_automation_steps');
   if (error) {
@@ -170,5 +179,5 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  return new Response(JSON.stringify(result), { headers: { 'content-type': 'application/json' } });
+  return new Response(JSON.stringify({ ...result, followups }), { headers: { 'content-type': 'application/json' } });
 });

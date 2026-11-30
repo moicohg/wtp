@@ -29,7 +29,20 @@ interface WaitingLead {
   need_owner: boolean;
 }
 
-const digits = (p: string | null | undefined) => (p ?? '').replace(/\D/g, '');
+interface ReactivatedLead {
+  prospect_id: string;
+  organization_id: string;
+  vendor_id: string;
+  vendor_name: string;
+  lead_name: string;
+  lead_phone: string;
+  desde: 'activo' | 'nutricion';
+  agent_name: string | null;
+  agent_phone: string | null;
+  alert_phones: string[];
+}
+
+const digits =(p: string | null | undefined) => (p ?? '').replace(/\D/g, '');
 
 // Canales QR conectados por empresa, para enviar desde ellos. Se cachea durante la corrida.
 const sendersByOrg = new Map<string, { id: string; instance: string }[]>();
@@ -52,7 +65,7 @@ async function sendersFor(orgId: string) {
 
 // Se prueba primero con el canal del lead y luego con los demás hasta que uno envíe.
 // Meta no sirve: solo permite texto libre dentro de las 24 h de un mensaje del cliente.
-async function sendAlert(lead: WaitingLead, phone: string, text: string): Promise<boolean> {
+async function sendAlert(lead: { organization_id: string; vendor_id: string }, phone: string, text: string): Promise<boolean> {
   const senders = [...(await sendersFor(lead.organization_id))].sort(
     (a, b) => Number(b.id === lead.vendor_id) - Number(a.id === lead.vendor_id)
   );
@@ -119,5 +132,25 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  return new Response(JSON.stringify({ toAgent, toOwner }), { headers: { 'content-type': 'application/json' } });
+  // Leads en seguimiento automático o nutrición que volvieron a escribir (los marca el trigger
+  // followup_on_lead_reply). Se avisa al asesor; sin teléfono del asesor, a los números de la empresa.
+  let reactivated = 0;
+  const { data: back, error: backError } = await supabase.rpc('leads_reactivated');
+  if (backError) console.error('[lead-alerts] no se pudo consultar reactivados:', backError.message);
+  for (const lead of (back ?? []) as ReactivatedLead[]) {
+    const agentPhone = digits(lead.agent_phone);
+    const targets = agentPhone ? [agentPhone] : lead.alert_phones.map(digits).filter(Boolean);
+    const where = lead.desde === 'nutricion' ? 'Estaba en nutrición' : 'Estaba en el seguimiento automático';
+    const text = `🔔 *Lead reactivado*\n\n${lead.lead_name} (${lead.lead_phone}) en el canal ${lead.vendor_name} volvió a escribir. ${where}.\n\nEntra al CRM y atiéndelo ahora que está caliente.`;
+    let sent = targets.length === 0; // sin a quién avisar: se limpia igual para no reintentar cada minuto
+    for (const phone of targets) {
+      if (await sendAlert(lead, phone, text)) sent = true;
+    }
+    if (sent) {
+      await supabase.from('prospects').update({ aviso_reactivado: null }).eq('id', lead.prospect_id);
+      if (targets.length) reactivated++;
+    }
+  }
+
+  return new Response(JSON.stringify({ toAgent, toOwner, reactivated }), { headers: { 'content-type': 'application/json' } });
 });

@@ -256,6 +256,38 @@
           <button id="automation-new-btn" class="btn btn-primary" type="button">＋ Nueva automatización</button>
         </div>
 
+        <div class="avail-config-card followup-card">
+          <div class="avail-config-card-row">
+            <div class="avail-config-card-icon">🔁</div>
+            <div class="avail-config-card-text">
+              <strong>Seguimiento automático por silencio <span id="followup-pill" class="status-pill">Inactivo</span></strong>
+              <p class="muted">Si un lead deja de contestar, lo inscribe solo en la cadencia que elijas. Si responde, sale de la cadencia y avisa a su asesor por WhatsApp. Si la cadencia termina y sigue sin contestar, pasa a <strong>Nutrición</strong> y se avisa si vuelve a escribir.</p>
+            </div>
+            <span class="switch"><input type="checkbox" id="followup-toggle" /><span class="switch-track"></span></span>
+          </div>
+          <div class="followup-fields">
+            <label class="field-group">
+              <span class="cf-type-field-label">Días sin respuesta para empezar</span>
+              <select id="followup-days">
+                <option value="1">1 día</option>
+                <option value="2">2 días</option>
+                <option value="3">3 días</option>
+                <option value="5">5 días</option>
+                <option value="7">7 días</option>
+              </select>
+            </label>
+            <label class="field-group">
+              <span class="cf-type-field-label">Cadencia de seguimiento</span>
+              <select id="followup-automation"></select>
+            </label>
+          </div>
+          <p class="muted" id="followup-hint" style="margin:0;"></p>
+          <div class="settings-actions">
+            <span id="followup-status" class="settings-status"></span>
+            <button type="button" class="btn btn-primary" id="followup-save-btn">Guardar</button>
+          </div>
+        </div>
+
         <div id="automations-list" class="products-grid">
           <p class="muted">Cargando automatizaciones…</p>
         </div>
