@@ -267,6 +267,17 @@ Migración `20261201100000_piloto_y_atencion_humana.sql`.
 - **Estados**: Cotizado (automático cuando `memoria.enviado.cotizacion` pasa a true), Negociación (automático al derivar por separación/negociación) y Lote separado (manual). `etapa_rango()` asegura que los movimientos automáticos solo avancen. Lote separado no entra al seguimiento por silencio.
 - Las cotizaciones salen del prompt comercial; para detalles la IA ofrece una llamada (no hay motor de cotizaciones).
 
+### Centro IA, scoring y métricas de la IA
+
+Sección **Centro IA** (permiso `config.ai_settings`), con pestañas:
+
+- **Laboratorio**: chat de prueba contra `ai-lab` con el prompt y la clave reales del canal (o un prompt alternativo pegado ahí, sin guardarlo). Muestra la respuesta, la memoria, los datos captados, bucle/bloqueo/derivación, tokens y el contexto que vio la IA. No envía WhatsApp ni toca leads.
+- **Auditoría** (solo admin): `ai_runs` del período por canal y por llamada, con costo estimado según la tarifa pública del modelo (`AI_PRICES` en app.js).
+- **Prompts**: `prompt_versions` (migración `20261201200000`). El trigger `vendor_prompt_version` guarda cada cambio de `vendors.system_prompt`; `update-vendor-ai` completa autor y nota. Se puede ver, probar en el laboratorio y restaurar una versión.
+- **Scoring**: migración `20261201300000_lead_scoring.sql`. Señales detectadas en los mensajes del cliente (`score_signals_in`), citas y fichas abiertas, guardadas en `prospects.score_senales` (cada una cuenta una vez). Con `followup_settings.scoring_enabled`, `add_score_signals` calcula score y etiqueta con los pesos y umbrales de la empresa; solo sube, no toca DESCARTADO ni leads con rúbrica manual, y ≥ prioritario agrega la etiqueta "Prioritario". `recompute_lead_scores()` recalcula todo sin crear tareas ni resúmenes (`app.bulk_scoring`).
+
+**Métricas › Rendimiento de la IA** (`ai_metrics(p_from, p_to)`, migración `20261201400000`): leads atendidos por la IA, mediana de respuesta, conversión a cita y a venta, asistencia, derivaciones, bucles y costo estimado, con el mismo período de la vista.
+
 ### Etapas automáticas y columnas por empresa
 
 Migración `20261130300000_etapas_automaticas.sql`. `prospects.etapa` es solo el avance de la venta (la temperatura vive en `label`). Columnas del sistema: Nuevo (etapa `null`) → Calificado → Cita agendada → Por depositar → Venta · En seguimiento · Nutrición · Lead perdido.
@@ -354,6 +365,7 @@ Tablas principales (todas en `public`):
 | `pipeline_stages` | Columnas del tablero de leads por empresa (`key` = valor de `prospects.etapa`; `is_system` no se borra) |
 | `tracked_links` / `link_clicks` | Fichas con seguimiento por lead y cada visita registrada |
 | `ai_runs` | Auditoría de cada llamada a la IA (tokens, latencia, bucles, errores), 90 días |
+| `prompt_versions` | Historial del prompt de cada canal (versión, autor, nota) |
 | `tasks` | Tareas por lead (`pendiente` / `hecha` / `descartada`), manuales o de sistema. Tabla hija de `prospects` |
 | `prospect_stage_log` | Cuándo un lead pasó a `por_depositar` o `venta` (lo escribe un trigger de `prospects.etapa`). Tabla hija de `prospects` |
 | `metric_targets` / `metric_spend` / `metric_adjustments` | Metas por etapa y alertas (una fila por empresa), inversión mensual y ajustes manuales del embudo (ver [Métricas](#métricas)) |

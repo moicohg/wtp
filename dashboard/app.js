@@ -8638,6 +8638,7 @@ function renderMetricas() {
   renderMxDays();
   renderMxTargets();
   renderMxAdjust();
+  loadMxAi(range);
 }
 
 function renderMxKpis(t) {
@@ -9354,3 +9355,41 @@ document.getElementById('cia-score-apply')?.addEventListener('click', async () =
   ciaScoreStatus.textContent = `Listo ✓ Calificados: ${d.CALIFICADO ?? 0} · Tibios: ${d.TIBIO ?? 0} · Fríos: ${d.FRIO ?? 0}`;
   ciaScoreStatus.className = 'settings-status ok';
 });
+
+
+// ── Métricas: rendimiento de la IA (rpc ai_metrics; mismo período que el resto de la vista) ──
+let mxAiToken = 0;
+async function loadMxAi(range) {
+  const el = document.getElementById('mx-ai');
+  if (!el) return;
+  const token = ++mxAiToken;
+  const from = mxState.period === 'all' ? mxState.allFrom || '2020-01-01' : range.from;
+  el.innerHTML = '<div class="ag-day-head"><h3>Rendimiento de la IA</h3></div><p class="muted" style="padding:0 18px 16px;">Cargando…</p>';
+  const { data, error } = await supabase.rpc('ai_metrics', { p_from: from, p_to: range.to });
+  if (token !== mxAiToken) return;
+  if (error) {
+    el.innerHTML = `<div class="ag-day-head"><h3>Rendimiento de la IA</h3></div><p class="muted" style="padding:0 18px 16px;">No se pudo cargar: ${escapeHtml(error.message)}</p>`;
+    return;
+  }
+  const d = data ?? {};
+  const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '—');
+  const cost = (d.tokens ?? []).reduce((acc, t) => {
+    const c = aiRunCost({ model: t.model, tokens_in: t.in, tokens_out: t.out });
+    return c === null ? acc : acc + c;
+  }, 0);
+  const secs = d.resp_mediana_s;
+  const respTxt = secs == null ? '—' : secs < 90 ? `${Math.round(secs)} s` : `${Math.round(secs / 60)} min`;
+  const kpi = (v, l, hint = '') => `<div class="cia-kpi"><b>${v}</b><span>${l}</span>${hint ? `<small class="muted">${hint}</small>` : ''}</div>`;
+  el.innerHTML = `
+    <div class="ag-day-head"><h3>Rendimiento de la IA</h3></div>
+    <div class="cia-kpis mx-ai-kpis">
+      ${kpi((d.leads_ia ?? 0).toLocaleString('es-PE'), 'leads atendidos por la IA', `${(d.respuestas_ia ?? 0).toLocaleString('es-PE')} respuestas`)}
+      ${kpi(respTxt, 'tiempo de respuesta (mediana)')}
+      ${kpi(pct(d.citas_leads_ia ?? 0, d.leads_ia ?? 0), 'conversión a cita', `${d.citas_leads_ia ?? 0} citas de leads de la IA`)}
+      ${kpi(pct(d.asistio ?? 0, (d.asistio ?? 0) + (d.no_asistio ?? 0)), 'asistencia a citas', `${d.asistio ?? 0} asistieron · ${d.no_asistio ?? 0} no`)}
+      ${kpi(pct(d.ventas_leads_ia ?? 0, d.leads_ia ?? 0), 'conversión a venta', `${d.ventas_leads_ia ?? 0} ventas de leads de la IA`)}
+      ${kpi(d.derivados ?? 0, 'derivados a un asesor')}
+      ${kpi((d.bucles ?? 0) + (d.ia_trabada ?? 0), 'bucles / IA trabada', `${d.errores ?? 0} errores`)}
+      ${kpi(d.runs ? fmtUsd(cost) : '—', 'costo IA estimado', d.runs && d.leads_ia ? `${fmtUsd(cost / d.leads_ia)} por lead` : 'solo canales con IA mejorada')}
+    </div>`;
+}
