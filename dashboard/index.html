@@ -293,6 +293,52 @@
           </div>
         </div>
 
+        <div class="avail-config-card followup-card" id="citas-card">
+          <div class="avail-config-card-row">
+            <div class="avail-config-card-icon">📅</div>
+            <div class="avail-config-card-text">
+              <strong>Recordatorios de citas por WhatsApp <span id="citas-pill" class="status-pill">Inactivo</span></strong>
+              <p class="muted">Al confirmar una cita le envía al lead fecha, hora y lugar; antes de la visita le pide que confirme. Si no confirma, lo marca como <strong>riesgo de ausencia</strong>, le reconfirma y te crea una tarea. Si marcas "No asistió", le escribe para reagendar. Solo canales QR.</p>
+            </div>
+            <span class="switch"><input type="checkbox" id="citas-toggle" /><span class="switch-track"></span></span>
+          </div>
+          <div class="followup-fields">
+            <label class="field-group">
+              <span class="cf-type-field-label">Lugar por defecto (si la cita no indica uno)</span>
+              <input type="text" id="citas-lugar" maxlength="200" placeholder="Ej. Oficina de ventas, Av. Principal 123" />
+            </label>
+            <label class="field-group">
+              <span class="cf-type-field-label">Recordatorio (pide confirmar)</span>
+              <select id="citas-recordatorio">
+                <option value="48">48 h antes</option>
+                <option value="24">24 h antes</option>
+                <option value="12">12 h antes</option>
+                <option value="6">6 h antes</option>
+              </select>
+            </label>
+            <label class="field-group">
+              <span class="cf-type-field-label">Reconfirmación si no confirmó</span>
+              <select id="citas-reconfirmacion">
+                <option value="1">1 h antes</option>
+                <option value="2">2 h antes</option>
+                <option value="3">3 h antes</option>
+                <option value="4">4 h antes</option>
+              </select>
+            </label>
+          </div>
+          <details class="citas-msgs">
+            <summary>Mensajes <span class="muted">(variables: {{nombre}}, {{titulo}}, {{cuando}}, {{fecha}}, {{hora}}, {{lugar}})</span></summary>
+            <label class="field-group"><span class="cf-type-field-label">Confirmación</span><textarea id="citas-msg-confirmacion" rows="3"></textarea></label>
+            <label class="field-group"><span class="cf-type-field-label">Recordatorio</span><textarea id="citas-msg-recordatorio" rows="3"></textarea></label>
+            <label class="field-group"><span class="cf-type-field-label">Reconfirmación</span><textarea id="citas-msg-reconfirmacion" rows="3"></textarea></label>
+            <label class="field-group"><span class="cf-type-field-label">No asistió</span><textarea id="citas-msg-no-asistio" rows="3"></textarea></label>
+          </details>
+          <div class="settings-actions">
+            <span id="citas-status" class="settings-status"></span>
+            <button type="button" class="btn btn-primary" id="citas-save-btn">Guardar</button>
+          </div>
+        </div>
+
         <div id="automations-list" class="products-grid">
           <p class="muted">Cargando automatizaciones…</p>
         </div>
@@ -2241,8 +2287,12 @@
           <select name="prospect_id" id="ag-appt-prospect" required></select>
         </label>
         <label>
+          Lugar <span class="hint">(se envía al lead en la confirmación)</span>
+          <input name="location" type="text" maxlength="200" placeholder="Dirección o punto de encuentro" />
+        </label>
+        <label>
           Notas <span class="hint">(opcional)</span>
-          <textarea name="notes" rows="3" placeholder="Contexto de la cita, dirección, qué llevar…"></textarea>
+          <textarea name="notes" rows="3" placeholder="Contexto de la cita, qué llevar…"></textarea>
         </label>
         <div id="ag-appt-lead-list" hidden></div>
         <div class="settings-actions settings-actions-left">

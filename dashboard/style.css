@@ -3447,3 +3447,12 @@ code { background: var(--bg); border: 1px solid var(--border); border-radius: 4p
   .stage-row { grid-template-columns: auto 44px 1fr 36px; }
   .stage-tag, .stage-del { grid-column: 3 / 5; }
 }
+
+/* ── Recordatorios de citas ── */
+.citas-msgs { display: flex; flex-direction: column; gap: 10px; }
+.citas-msgs summary { cursor: pointer; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.citas-msgs .field-group { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; }
+.citas-msgs textarea { width: 100%; resize: vertical; font: inherit; font-size: 13px; }
+.appt-badge { display: inline-block; margin-top: 4px; font-size: 11.5px; font-weight: 600; color: var(--text-dim); }
+.appt-badge.is-ok { color: var(--ok); }
+.appt-badge.is-risk { color: var(--danger); }

@@ -56,6 +56,7 @@ function renderMessage(template: string, nombre: string | null): string {
     .replace(/\{\{\s*nombre\s*\}\}/gi, first)
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\s+([,.!?;:])/g, '$1')
+    .replace(/,([!?.])/g, '$1') // "¡Listo, {{nombre}}!" sin nombre → "¡Listo!"
     .replace(/^[,.\s]+/, '')
     .trim();
 }
@@ -97,6 +98,84 @@ function exitReason(d: DueStep): string | null {
   if (d.estado !== 'activo') return 'chat_inactivo';
   if (!d.ignore_exit && (d.etapa === 'por_depositar' || d.etapa === 'venta')) return 'conversion';
   return null;
+}
+
+// ── Avisos de citas (migración 20261130400000) ───────────────────────────────
+interface ApptMessage {
+  appointment_id: string;
+  kind: 'confirmacion' | 'recordatorio' | 'reconfirmacion' | 'no_asistio';
+  prospect_id: string;
+  vendor_id: string;
+  phone: string;
+  nombre: string | null;
+  title: string | null;
+  scheduled_at: string;
+  lugar: string | null;
+  template: string;
+}
+
+const LIMA = 'America/Lima';
+const limaDay = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: LIMA });
+// "jueves 3 de diciembre" (sin la coma que pone es-PE después del día de la semana).
+const longDate = (d: Date) =>
+  d.toLocaleDateString('es-PE', { timeZone: LIMA, weekday: 'long', day: 'numeric', month: 'long' }).replace(',', '');
+
+// {{cuando}} = "hoy" / "mañana" / "el martes 2 de diciembre"; {{hora}} en hora de Lima. Las líneas con
+// {{lugar}} se quitan si la cita no tiene lugar ni hay uno por defecto.
+function renderAppointment(m: ApptMessage): string {
+  const when = new Date(m.scheduled_at);
+  const today = new Date();
+  const tomorrow = new Date(today.getTime() + 86400_000);
+  const cuando =
+    limaDay(when) === limaDay(today)
+      ? 'hoy'
+      : limaDay(when) === limaDay(tomorrow)
+        ? 'mañana'
+        : `el ${longDate(when)}`;
+  const fecha = longDate(when);
+  const hora = when.toLocaleTimeString('es-PE', { timeZone: LIMA, hour: 'numeric', minute: '2-digit', hour12: true });
+  const lugar = (m.lugar ?? '').trim();
+  const lines = m.template.split('\n').filter((l) => lugar || !/\{\{\s*lugar\s*\}\}/i.test(l));
+  const text = lines
+    .join('\n')
+    .replace(/\{\{\s*titulo\s*\}\}/gi, (m.title || 'cita').toLowerCase())
+    .replace(/\{\{\s*cuando\s*\}\}/gi, cuando)
+    .replace(/\{\{\s*fecha\s*\}\}/gi, fecha)
+    .replace(/\{\{\s*hora\s*\}\}/gi, hora)
+    .replace(/\{\{\s*lugar\s*\}\}/gi, lugar);
+  return text
+    .split('\n')
+    .map((l) => renderMessage(l, m.nombre).replace(/m\.\./g, 'm.')) // "a. m." + punto de la plantilla
+    .join('\n')
+    .trim();
+}
+
+async function runAppointmentMessages() {
+  const out = { sent: 0, failed: 0 };
+  const { data, error } = await supabase.rpc('claim_appointment_messages');
+  if (error) {
+    console.error('[automation-runner] avisos de citas falló:', error.message);
+    return out;
+  }
+  for (const m of (data ?? []) as ApptMessage[]) {
+    const text = renderAppointment(m);
+    try {
+      const vendor = await vendorOf(m.vendor_id);
+      if (!vendor) throw new Error('Canal no encontrado');
+      if (!text) throw new Error('Mensaje vacío');
+      await sendText(vendor, m.phone, text);
+    } catch (e) {
+      // Se libera para reintentar; las ventanas de tiempo de la cola evitan que salga tarde.
+      await supabase.rpc('release_appointment_message', { p_id: m.appointment_id, p_kind: m.kind });
+      console.warn('[automation-runner] no se pudo enviar el aviso', m.kind, 'de la cita', m.appointment_id, e);
+      out.failed++;
+      continue;
+    }
+    await supabase.from('messages').insert({ prospect_id: m.prospect_id, role: 'assistant', content: text, by_automation: true });
+    if (m.kind === 'reconfirmacion') await supabase.rpc('appointment_reconfirm_task', { p_id: m.appointment_id });
+    out.sent++;
+  }
+  return out;
 }
 
 Deno.serve(async (req: Request) => {
@@ -179,5 +258,7 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  return new Response(JSON.stringify({ ...result, followups }), { headers: { 'content-type': 'application/json' } });
+  const citas = await runAppointmentMessages();
+
+  return new Response(JSON.stringify({ ...result, followups, citas }), { headers: { 'content-type': 'application/json' } });
 });

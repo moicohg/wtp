@@ -253,6 +253,18 @@ Migración `20261130300000_etapas_automaticas.sql`. `prospects.etapa` es solo el
 - **Columnas por empresa** (`pipeline_stages`): el admin las edita en Leads › "⚙ Columnas". Las del sistema se renombran, recolorean y reordenan; las propias además se borran (sus leads vuelven a Nuevo). Toda empresa nueva recibe las del sistema (trigger en `organizations`).
 - Los leads que estaban en frío/tibio/caliente pasaron a Nuevo, sin cambiar su `updated_at`.
 
+### Recordatorios de citas
+
+Migración `20261130400000_recordatorios_citas.sql`. Se activa por empresa en Automatización (`followup_settings.citas_*`, con lugar por defecto, horas y los 4 textos editables). `automation-runner` reclama los avisos con `claim_appointment_messages()` y los envía por el canal QR del lead (si falla, `release_appointment_message()` lo devuelve a la cola):
+
+- **Confirmación** al quedar la cita `confirmada` (solo citas confirmadas después de activar la opción y en las últimas 12 h): fecha, hora y lugar (`appointments.location` o el lugar por defecto).
+- **Recordatorio** `cita_recordatorio_horas` antes, pidiendo responder SÍ.
+- **Reconfirmación** `cita_reconfirmacion_horas` antes si no confirmó: marca `no_show_risk` y crea la tarea "Reconfirmar asistencia".
+- **No asistió**: al marcar la cita así en la Agenda (estado `no_asistio`), mensaje para reagendar, tarea "Reagendar" y el lead vuelve de Cita agendada a Calificado.
+- La respuesta del lead la lee el trigger `followup_on_lead_reply`: "sí / confirmo / ok / listo…" marca `lead_confirmed_at` y quita el riesgo; "no puedo / cancelar / reprogramar…" crea la tarea de reprogramar.
+- Pasada la cita sin marcarla, tarea "¿Asistió?". Cambiar la fecha de una cita reinicia sus avisos.
+- Variables de los textos: `{{nombre}}`, `{{titulo}}`, `{{cuando}}` (hoy / mañana / el martes 2 de diciembre), `{{fecha}}`, `{{hora}}`, `{{lugar}}` (la línea se quita si no hay lugar).
+
 ### Tareas y resumen IA
 
 Migración `20261130100000_tareas_y_resumen_ia.sql`. Para que el asesor sepa a quién llamar hoy y por qué:

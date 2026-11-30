@@ -1652,11 +1652,90 @@ function renderFollowupHint() {
   }
 }
 
+// ── Recordatorios de citas (followup_settings.citas_*) ──────────────────────
+const citasEls = {
+  toggle: document.getElementById('citas-toggle'),
+  pill: document.getElementById('citas-pill'),
+  lugar: document.getElementById('citas-lugar'),
+  recordatorio: document.getElementById('citas-recordatorio'),
+  reconfirmacion: document.getElementById('citas-reconfirmacion'),
+  confirmacion: document.getElementById('citas-msg-confirmacion'),
+  msgRecordatorio: document.getElementById('citas-msg-recordatorio'),
+  msgReconfirmacion: document.getElementById('citas-msg-reconfirmacion'),
+  noAsistio: document.getElementById('citas-msg-no-asistio'),
+  status: document.getElementById('citas-status'),
+};
+const setCitasPill = () => {
+  citasEls.pill.textContent = citasEls.toggle.checked ? 'Activo' : 'Inactivo';
+  citasEls.pill.classList.toggle('is-on', citasEls.toggle.checked);
+};
+citasEls.toggle?.addEventListener('change', setCitasPill);
+
+function fillCitasSettings(s) {
+  if (!citasEls.toggle) return;
+  const pick = (sel, v) => {
+    if (![...sel.options].some((o) => o.value === String(v))) sel.insertAdjacentHTML('beforeend', `<option value="${v}">${v} h antes</option>`);
+    sel.value = String(v);
+  };
+  citasEls.toggle.checked = Boolean(s?.citas_enabled);
+  citasEls.lugar.value = s?.cita_lugar_default ?? '';
+  pick(citasEls.recordatorio, s?.cita_recordatorio_horas ?? 24);
+  pick(citasEls.reconfirmacion, s?.cita_reconfirmacion_horas ?? 3);
+  // Sin fila todavía, los textos por defecto los pone la base al guardar; se dejan vacíos y se avisa.
+  citasEls.confirmacion.value = s?.cita_msg_confirmacion ?? '';
+  citasEls.msgRecordatorio.value = s?.cita_msg_recordatorio ?? '';
+  citasEls.msgReconfirmacion.value = s?.cita_msg_reconfirmacion ?? '';
+  citasEls.noAsistio.value = s?.cita_msg_no_asistio ?? '';
+  for (const el of [citasEls.confirmacion, citasEls.msgRecordatorio, citasEls.msgReconfirmacion, citasEls.noAsistio]) {
+    el.placeholder = 'Se usará el mensaje por defecto';
+  }
+  citasEls.status.textContent = '';
+  citasEls.status.className = 'settings-status';
+  setCitasPill();
+}
+
+document.getElementById('citas-save-btn')?.addEventListener('click', async () => {
+  const rec = Number(citasEls.recordatorio.value);
+  const recon = Number(citasEls.reconfirmacion.value);
+  if (recon >= rec) {
+    citasEls.status.textContent = 'La reconfirmación debe ser más cerca de la cita que el recordatorio.';
+    citasEls.status.className = 'settings-status err';
+    return;
+  }
+  const row = {
+    organization_id: state.me.organization.id,
+    citas_enabled: citasEls.toggle.checked,
+    cita_lugar_default: citasEls.lugar.value.trim() || null,
+    cita_recordatorio_horas: rec,
+    cita_reconfirmacion_horas: recon,
+  };
+  // Solo se mandan los textos escritos: vacío = se mantiene el de la base (o el por defecto).
+  const msgs = {
+    cita_msg_confirmacion: citasEls.confirmacion.value.trim(),
+    cita_msg_recordatorio: citasEls.msgRecordatorio.value.trim(),
+    cita_msg_reconfirmacion: citasEls.msgReconfirmacion.value.trim(),
+    cita_msg_no_asistio: citasEls.noAsistio.value.trim(),
+  };
+  for (const [k, v] of Object.entries(msgs)) if (v) row[k] = v;
+  citasEls.status.textContent = 'Guardando…';
+  citasEls.status.className = 'settings-status';
+  const { data, error } = await supabase.from('followup_settings').upsert(row, { onConflict: 'organization_id' }).select('*').single();
+  if (error) {
+    citasEls.status.textContent = `Error: ${error.message}`;
+    citasEls.status.className = 'settings-status err';
+    return;
+  }
+  fillCitasSettings(data);
+  citasEls.status.textContent = 'Guardado ✓';
+  citasEls.status.className = 'settings-status ok';
+});
+
 async function loadFollowupSettings() {
   if (!followupToggle) return;
   const { data, error } = await supabase.from('followup_settings').select('*').maybeSingle();
   if (error) console.error('Error cargando followup_settings:', error.message);
   const s = data ?? { silence_enabled: false, silence_days: 1, automation_id: null, resumen_whatsapp: false };
+  fillCitasSettings(data);
   followupToggle.checked = s.silence_enabled;
   followupResumenWa.checked = Boolean(s.resumen_whatsapp);
   if (![...followupDays.options].some((o) => o.value === String(s.silence_days))) {
@@ -4561,7 +4640,7 @@ const ciTasksCountEl = document.getElementById('ci-tasks-count');
 const ciTaskTitle = document.getElementById('ci-task-title');
 const ciTaskDue = document.getElementById('ci-task-due');
 
-const TASK_KIND_ICON = { manual: '📝', calificado: '🔥', silencio: '📞', reactivado: '🔔', cita: '🏠' };
+const TASK_KIND_ICON = { manual: '📝', calificado: '🔥', silencio: '📞', reactivado: '🔔', cita: '🏠', reconfirmar: '⚠️', asistencia: '❓', no_asistio: '🚫' };
 
 function renderCiResumen(p) {
   const text = p?.resumen_ia ?? '';
@@ -7715,6 +7794,15 @@ function renderAgendaPending() {
     }).join('')}`;
 }
 
+// Estado de la cita frente al lead: si confirmó por WhatsApp o si hay riesgo de ausencia.
+function apptBadges(a) {
+  if (a.status !== 'confirmada') return '';
+  if (a.lead_confirmed_at) return '<div class="appt-badge is-ok">✓ El lead confirmó</div>';
+  if (a.no_show_risk) return '<div class="appt-badge is-risk">⚠️ Riesgo de ausencia</div>';
+  if (a.reminder_sent_at || a.confirm_sent_at) return '<div class="appt-badge">⏳ Esperando confirmación</div>';
+  return '';
+}
+
 function renderAgendaDay() {
   const day = agendaState.day;
   const isToday = sameDay(day, new Date());
@@ -7726,8 +7814,8 @@ function renderAgendaDay() {
     ${list.length ? list.map((a) => `
       <div class="ag-day-item ${a.status === 'completada' ? 'is-done' : ''}" data-appt="${a.id}">
         <div class="ag-pend-time"><b>${agTime(a.scheduled_at).split(' ')[0]}</b><small>${agTime(a.scheduled_at).split(' ').slice(1).join(' ')}</small></div>
-        <div class="ag-pend-body"><b>${escapeHtml(a.title)} — ${escapeHtml(agApptName(a))}</b>${a.notes ? `<div class="ag-kpi-sub">${escapeHtml(a.notes)}</div>` : ''}</div>
-        ${manage ? `<div class="ag-pend-actions">${a.status === 'completada' ? '<span class="ag-chip">Realizada</span>' : '<button type="button" class="ag-btn ag-btn-sq" data-ag-appt="done" title="Marcar como realizada" aria-label="Marcar como realizada">✓</button>'}<button type="button" class="ag-btn ag-btn-sq" data-ag-appt="edit" title="Editar" aria-label="Editar">✎</button><button type="button" class="ag-btn ag-btn-sq" data-ag-appt="cancel" title="Cancelar cita" aria-label="Cancelar cita">✕</button></div>` : ''}
+        <div class="ag-pend-body"><b>${escapeHtml(a.title)} — ${escapeHtml(agApptName(a))}</b>${apptBadges(a)}${a.location ? `<div class="ag-kpi-sub">📍 ${escapeHtml(a.location)}</div>` : ''}${a.notes ? `<div class="ag-kpi-sub">${escapeHtml(a.notes)}</div>` : ''}</div>
+        ${manage ? `<div class="ag-pend-actions">${a.status === 'completada' ? '<span class="ag-chip">Realizada</span>' : a.status === 'no_asistio' ? '<span class="ag-chip">No asistió</span>' : `<button type="button" class="ag-btn ag-btn-sq" data-ag-appt="done" title="Marcar como realizada" aria-label="Marcar como realizada">✓</button>${new Date(a.scheduled_at) < new Date() ? '<button type="button" class="ag-btn ag-btn-sq" data-ag-appt="noshow" title="No asistió" aria-label="No asistió">🚫</button>' : ''}`}<button type="button" class="ag-btn ag-btn-sq" data-ag-appt="edit" title="Editar" aria-label="Editar">✎</button><button type="button" class="ag-btn ag-btn-sq" data-ag-appt="cancel" title="Cancelar cita" aria-label="Cancelar cita">✕</button></div>` : ''}
       </div>`).join('') : '<div class="ag-empty"><p>Sin citas para este día.</p></div>'}`;
 }
 
@@ -7823,6 +7911,9 @@ async function onApptClick(ev) {
   const act = btn.dataset.agAppt;
   if (act === 'confirm') await agSetApptStatus(id, 'confirmada');
   else if (act === 'done') await agSetApptStatus(id, 'completada');
+  else if (act === 'noshow') {
+    if (await confirmDialog('¿Marcar que el lead no asistió? Se creará la tarea de reagendar y, si los recordatorios están activos, se le escribirá para reagendar.')) await agSetApptStatus(id, 'no_asistio');
+  }
   else if (act === 'cancel') {
     if (await confirmDialog('¿Cancelar esta cita?')) await agSetApptStatus(id, 'cancelada');
   } else if (act === 'edit') openApptModal({ apptId: id });
@@ -7863,13 +7954,14 @@ function openApptModal({ apptId = null, prospectId = null, lockedLead = null } =
   agApptForm.elements.time.value = time;
   agApptForm.elements.duration.value = String(appt?.duration_minutes ?? 60);
   agApptForm.elements.notes.value = appt?.notes ?? '';
+  agApptForm.elements.location.value = appt?.location ?? '';
   agApptStatus.textContent = '';
   renderLeadApptList(lockedLead?.id ?? null);
   agApptOverlay.hidden = false;
   agApptForm.elements.title.focus();
 }
 
-const APPT_STATUS_LABEL = { por_confirmar: 'Por confirmar', confirmada: 'Confirmada', completada: 'Realizada' };
+const APPT_STATUS_LABEL = { por_confirmar: 'Por confirmar', confirmada: 'Confirmada', completada: 'Realizada', no_asistio: 'No asistió' };
 
 // Citas reales de este lead (no canceladas), de la base de datos.
 async function renderLeadApptList(prospectId) {
@@ -7928,6 +8020,7 @@ agApptForm.addEventListener('submit', async (ev) => {
     scheduled_at: when.toISOString(),
     duration_minutes: Number(fd.get('duration')) || 60,
     notes: fd.get('notes')?.toString().trim() || null,
+    location: fd.get('location')?.toString().trim() || null,
   };
   agApptStatus.textContent = 'Guardando…';
   agApptStatus.className = 'settings-status';
