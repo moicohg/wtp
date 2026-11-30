@@ -10,5 +10,11 @@
         }
       ]
     }
+  ],
+  "rewrites": [
+    {
+      "source": "/l/:code",
+      "destination": "https://znalzptpffnbnzuckiid.supabase.co/functions/v1/track-link?c=:code"
+    }
   ]
 }

@@ -265,6 +265,15 @@ Migración `20261130400000_recordatorios_citas.sql`. Se activa por empresa en Au
 - Pasada la cita sin marcarla, tarea "¿Asistió?". Cambiar la fecha de una cita reinicia sus avisos.
 - Variables de los textos: `{{nombre}}`, `{{titulo}}`, `{{cuando}}` (hoy / mañana / el martes 2 de diciembre), `{{fecha}}`, `{{hora}}`, `{{lugar}}` (la línea se quita si no hay lugar).
 
+### Fichas con seguimiento
+
+Migración `20261130500000_fichas_con_seguimiento.sql`. Desde el chat, 📎 › "Ficha con seguimiento" crea un `tracked_links` para el lead (producto del catálogo con `products.url`, o nombre y URL a mano) e inserta en el mensaje `https://<panel>/l/<code>`. `vercel.json` reenvía `/l/:code` a la Edge Function pública `track-link`, que llama `register_link_click()` y redirige (302) a la ficha.
+
+- Cada visita real (se ignoran bots, vistas previas de link, HEAD y recargas de menos de 30 s) suma `prospects.fichas_vistas`, +5 al score en las 3 primeras visitas de cada link (si el lead tiene rúbrica, la rúbrica manda) y la etiqueta "Interés: <propiedad>". La Agenda sube la prioridad del lead según `fichas_vistas`.
+- Al llegar a `followup_settings.fichas_interes_clicks` visitas (3 por defecto): tarea "Llamar hoy" (`kind = 'interes'`) y aviso por WhatsApp al asesor (`lead-alerts`, `link_interest_alerts()`).
+- Opcional (`fichas_msg_enabled`): 20 min después de la primera visita, si el lead no escribió, `automation-runner` le envía `fichas_msg` (`{{nombre}}`, `{{propiedad}}`), una vez al día por lead y solo por canales QR.
+- La ficha del chat muestra "Fichas enviadas" con visitas y última vez.
+
 ### Tareas y resumen IA
 
 Migración `20261130100000_tareas_y_resumen_ia.sql`. Para que el asesor sepa a quién llamar hoy y por qué:
@@ -321,6 +330,7 @@ Tablas principales (todas en `public`):
 | `automation_enrollments` | Leads inscritos en una cadencia (`activa` / `completada` / `cancelada`). Tabla hija de `prospects`; una sola inscripción activa por lead y cadencia. `source`: `manual` (botón ⚡) o `silencio` (seguimiento automático) |
 | `followup_settings` | Seguimiento automático por silencio (activo, días, cadencia) y envío del resumen IA por WhatsApp (una fila por empresa) |
 | `pipeline_stages` | Columnas del tablero de leads por empresa (`key` = valor de `prospects.etapa`; `is_system` no se borra) |
+| `tracked_links` / `link_clicks` | Fichas con seguimiento por lead y cada visita registrada |
 | `tasks` | Tareas por lead (`pendiente` / `hecha` / `descartada`), manuales o de sistema. Tabla hija de `prospects` |
 | `prospect_stage_log` | Cuándo un lead pasó a `por_depositar` o `venta` (lo escribe un trigger de `prospects.etapa`). Tabla hija de `prospects` |
 | `metric_targets` / `metric_spend` / `metric_adjustments` | Metas por etapa y alertas (una fila por empresa), inversión mensual y ajustes manuales del embudo (ver [Métricas](#métricas)) |
@@ -382,6 +392,7 @@ Al crear una empresa, un trigger siembra los roles "Administrador" (sistema) y "
 | `meta-exchange` | Panel (agregar canal Meta) | sesión + `config.manage_channels` | Intercambia el code de OAuth o acepta un token manual y crea el canal |
 | `purge-media` | pg_cron (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Borra los adjuntos con más de 90 días |
 | `automation-runner` | pg_cron cada 5 min (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Envía los pasos de las cadencias a los leads inscritos (ver [Cadencias](#cadencias)) |
+| `track-link` | El lead desde WhatsApp (`/l/<code>` vía Vercel, `verify_jwt=false`) | Pública; solo redirige links existentes | Registra la visita a una ficha y redirige (ver [Fichas con seguimiento](#fichas-con-seguimiento)) |
 | `lead-summary` | pg_cron cada 2 min y el panel (`verify_jwt=false`) | `x-cron-secret` = `CRON_SECRET`, o sesión del usuario (`getCaller` + su RLS sobre el lead) | Resumen IA del lead para el asesor (ver [Tareas y resumen IA](#tareas-y-resumen-ia)) |
 | `lead-alerts` | pg_cron cada minuto (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Avisa por WhatsApp de los leads calificados sin respuesta humana (ver [Reparto de leads y alertas](#reparto-de-leads-y-alertas)) |
 | `metrics-alerts` | pg_cron diario 13:05 UTC = 08:05 Lima (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Resumen de métricas del día anterior (y de la semana, los lunes) a los números de alerta y, si se activa, a cada asesor bajo la meta (ver [Métricas](#métricas)) |

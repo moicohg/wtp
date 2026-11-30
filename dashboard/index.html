@@ -339,6 +339,39 @@
           </div>
         </div>
 
+        <div class="avail-config-card followup-card" id="fichas-card">
+          <div class="avail-config-card-row">
+            <div class="avail-config-card-icon">👀</div>
+            <div class="avail-config-card-text">
+              <strong>Fichas con seguimiento</strong>
+              <p class="muted">Desde el chat (📎 › Ficha con seguimiento) envías un link que avisa cuando el lead abre la ficha: sube su prioridad, etiqueta su interés y, al llegar al número de visitas que elijas, te crea la tarea "Llamar hoy" y te avisa por WhatsApp.</p>
+            </div>
+          </div>
+          <div class="followup-fields">
+            <label class="field-group">
+              <span class="cf-type-field-label">Visitas para avisar al asesor</span>
+              <select id="fichas-clicks">
+                <option value="2">2 visitas</option>
+                <option value="3">3 visitas</option>
+                <option value="4">4 visitas</option>
+                <option value="5">5 visitas</option>
+              </select>
+            </label>
+          </div>
+          <label class="followup-check">
+            <input type="checkbox" id="fichas-msg-toggle" />
+            <span><strong>Escribirle al lead sobre la propiedad</strong> 20 min después de que abra la ficha, si no escribió (una vez al día, solo canales QR).</span>
+          </label>
+          <label class="field-group citas-msgs">
+            <span class="cf-type-field-label">Mensaje <span class="muted">(variables: {{nombre}}, {{propiedad}})</span></span>
+            <textarea id="fichas-msg" rows="2" placeholder="Se usará el mensaje por defecto"></textarea>
+          </label>
+          <div class="settings-actions">
+            <span id="fichas-status" class="settings-status"></span>
+            <button type="button" class="btn btn-primary" id="fichas-save-btn">Guardar</button>
+          </div>
+        </div>
+
         <div id="automations-list" class="products-grid">
           <p class="muted">Cargando automatizaciones…</p>
         </div>
@@ -939,6 +972,13 @@
                       </svg>
                       Archivo
                     </div>
+                    <div class="ct-option" data-attach="ficha">
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/>
+                        <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>
+                      </svg>
+                      Ficha con seguimiento
+                    </div>
                   </div>
                 </div>
                 <input type="file" id="composer-file-input" hidden />
@@ -1010,6 +1050,13 @@
                         <input type="datetime-local" id="ci-task-due" />
                         <button type="button" class="ci-add-btn" id="ci-task-add-btn">＋ Agregar</button>
                       </div>
+                    </div>
+                  </details>
+
+                  <details class="ci-section" open>
+                    <summary><span class="ci-drag">⠿</span> Fichas enviadas <span id="ci-links-count" class="ci-count" hidden></span> <span class="ci-chevron">▾</span></summary>
+                    <div class="ci-section-body">
+                      <div id="ci-links-list" class="task-list"></div>
                     </div>
                   </details>
 
@@ -1822,6 +1869,10 @@
           <input name="quantity" type="number" min="0" step="1" placeholder="Ej. 100" />
         </label>
         <label>
+          Link de la ficha <span class="hint">(opcional — para enviarla con seguimiento desde el chat)</span>
+          <input name="url" type="url" placeholder="https://tuweb.com/propiedad/lote-5" />
+        </label>
+        <label>
           Descripción <span class="hint">(opcional)</span>
           <textarea name="description" rows="3" placeholder="Describe el producto…"></textarea>
         </label>
@@ -2304,6 +2355,35 @@
   </div>
 
   <!-- Modal: inscribir el chat en una cadencia de seguimiento -->
+  <!-- Ficha con seguimiento (tracked_links) -->
+  <div id="ficha-overlay" class="overlay" hidden>
+    <div class="modal modal-sm">
+      <div class="drawer-header">
+        <h3 style="margin:0;">Enviar ficha con seguimiento</h3>
+        <button class="btn-icon" id="ficha-close" type="button" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="ficha-form" class="settings-form" style="padding:16px 20px 20px;">
+        <p class="muted" style="margin:0;">Se inserta en el mensaje un link corto. Te avisamos cuando el lead lo abra.</p>
+        <label>
+          Producto del catálogo <span class="hint">(con link de ficha)</span>
+          <select name="product_id" id="ficha-product"></select>
+        </label>
+        <label>
+          Nombre de la propiedad
+          <input name="label" type="text" maxlength="120" required placeholder="Ej. Lote 5 — Ipoki" />
+        </label>
+        <label>
+          Link de la ficha
+          <input name="url" type="url" required placeholder="https://…" />
+        </label>
+        <div class="settings-actions">
+          <span id="ficha-status" class="settings-status"></span>
+          <button type="submit" class="btn btn-primary">Insertar en el mensaje</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Columnas del tablero de leads (pipeline_stages) -->
   <div id="stages-overlay" class="overlay" hidden>
     <div class="modal">

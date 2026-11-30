@@ -29,3 +29,7 @@ verify_jwt = false
 # del usuario y la función la valida con getCaller.
 [functions.lead-summary]
 verify_jwt = false
+
+# Pública: la abre el lead desde WhatsApp (Vercel reenvía /l/<code>).
+[functions.track-link]
+verify_jwt = false

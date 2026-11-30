@@ -1277,6 +1277,7 @@ async function createProduct(ev) {
     currency: fd.get('currency') || 'PEN',
     quantity: quantityRaw === '' || quantityRaw === null ? null : Number(quantityRaw),
     description: String(fd.get('description') || '').trim() || null,
+    url: String(fd.get('url') || '').trim() || null,
   });
 
   if (error) {
@@ -1726,8 +1727,44 @@ document.getElementById('citas-save-btn')?.addEventListener('click', async () =>
     return;
   }
   fillCitasSettings(data);
+  fillFichasSettings(data);
   citasEls.status.textContent = 'Guardado ✓';
   citasEls.status.className = 'settings-status ok';
+});
+
+// ── Fichas con seguimiento (followup_settings.fichas_*) ─────────────────────
+const fichasClicks = document.getElementById('fichas-clicks');
+const fichasMsgToggle = document.getElementById('fichas-msg-toggle');
+const fichasMsg = document.getElementById('fichas-msg');
+const fichasStatus = document.getElementById('fichas-status');
+
+function fillFichasSettings(s) {
+  if (!fichasClicks) return;
+  fichasClicks.value = String(s?.fichas_interes_clicks ?? 3);
+  fichasMsgToggle.checked = Boolean(s?.fichas_msg_enabled);
+  fichasMsg.value = s?.fichas_msg ?? '';
+  fichasStatus.textContent = '';
+  fichasStatus.className = 'settings-status';
+}
+
+document.getElementById('fichas-save-btn')?.addEventListener('click', async () => {
+  const row = {
+    organization_id: state.me.organization.id,
+    fichas_interes_clicks: Number(fichasClicks.value) || 3,
+    fichas_msg_enabled: fichasMsgToggle.checked,
+  };
+  if (fichasMsg.value.trim()) row.fichas_msg = fichasMsg.value.trim();
+  fichasStatus.textContent = 'Guardando…';
+  fichasStatus.className = 'settings-status';
+  const { data, error } = await supabase.from('followup_settings').upsert(row, { onConflict: 'organization_id' }).select('*').single();
+  if (error) {
+    fichasStatus.textContent = `Error: ${error.message}`;
+    fichasStatus.className = 'settings-status err';
+    return;
+  }
+  fillFichasSettings(data);
+  fichasStatus.textContent = 'Guardado ✓';
+  fichasStatus.className = 'settings-status ok';
 });
 
 async function loadFollowupSettings() {
@@ -4619,6 +4656,7 @@ async function openChannelProspect(prospectId) {
   ciNotas.value = p.notas ?? '';
   renderCiResumen(p);
   loadCiTasks(p.id);
+  loadCiLinks(p.id);
   ciStatus.textContent = '';
   ciStatus.className = 'settings-status';
 
@@ -4640,7 +4678,7 @@ const ciTasksCountEl = document.getElementById('ci-tasks-count');
 const ciTaskTitle = document.getElementById('ci-task-title');
 const ciTaskDue = document.getElementById('ci-task-due');
 
-const TASK_KIND_ICON = { manual: '📝', calificado: '🔥', silencio: '📞', reactivado: '🔔', cita: '🏠', reconfirmar: '⚠️', asistencia: '❓', no_asistio: '🚫' };
+const TASK_KIND_ICON = { manual: '📝', calificado: '🔥', silencio: '📞', reactivado: '🔔', cita: '🏠', reconfirmar: '⚠️', asistencia: '❓', no_asistio: '🚫', interes: '👀' };
 
 function renderCiResumen(p) {
   const text = p?.resumen_ia ?? '';
@@ -4768,6 +4806,98 @@ ciTaskTitle?.addEventListener('keydown', (ev) => {
     document.getElementById('ci-task-add-btn').click();
   }
 });
+
+// ── Fichas con seguimiento (tracked_links) ──────────────────────────────────
+// El link corto /l/<code> lo reenvía Vercel a la Edge Function track-link (ver vercel.json).
+
+const fichaOverlay = document.getElementById('ficha-overlay');
+const fichaForm = document.getElementById('ficha-form');
+const fichaProduct = document.getElementById('ficha-product');
+const fichaStatus = document.getElementById('ficha-status');
+const ciLinksListEl = document.getElementById('ci-links-list');
+const ciLinksCountEl = document.getElementById('ci-links-count');
+
+async function openFichaModal() {
+  if (!state.channelActiveProspectId) return;
+  fichaForm.reset();
+  fichaStatus.textContent = '';
+  fichaStatus.className = 'settings-status';
+  const { data } = await supabase.from('products').select('id, name, url').not('url', 'is', null).order('name');
+  const products = data ?? [];
+  fichaProduct.innerHTML =
+    `<option value="">${products.length ? '— Ninguno: escribir a mano —' : 'Sin productos con link de ficha'}</option>` +
+    products.map((p) => `<option value="${p.id}" data-name="${escapeHtml(p.name)}" data-url="${escapeHtml(p.url)}">${escapeHtml(p.name)}</option>`).join('');
+  fichaProduct.disabled = !products.length;
+  fichaOverlay.hidden = false;
+}
+const closeFichaModal = () => (fichaOverlay.hidden = true);
+document.getElementById('ficha-close')?.addEventListener('click', closeFichaModal);
+fichaOverlay?.addEventListener('click', (ev) => ev.target === fichaOverlay && closeFichaModal());
+fichaProduct?.addEventListener('change', () => {
+  const opt = fichaProduct.selectedOptions[0];
+  if (!opt?.value) return;
+  fichaForm.elements.label.value = opt.dataset.name;
+  fichaForm.elements.url.value = opt.dataset.url;
+});
+
+const trackedUrl = (code) => `${location.origin}/l/${code}`;
+
+fichaForm?.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const id = state.channelActiveProspectId;
+  const label = fichaForm.elements.label.value.trim();
+  const url = fichaForm.elements.url.value.trim();
+  if (!id || !label || !/^https?:\/\/\S+$/i.test(url)) {
+    fichaStatus.textContent = 'Indica el nombre y un link que empiece con https://';
+    fichaStatus.className = 'settings-status err';
+    return;
+  }
+  fichaStatus.textContent = 'Creando link…';
+  const { data, error } = await supabase
+    .from('tracked_links')
+    .insert({ prospect_id: id, product_id: fichaProduct.value || null, label, target_url: url })
+    .select('code')
+    .single();
+  if (error) {
+    fichaStatus.textContent = `Error: ${error.message}`;
+    fichaStatus.className = 'settings-status err';
+    return;
+  }
+  const line = `🏡 ${label}: ${trackedUrl(data.code)}`;
+  const cur = channelComposerInput.value.trim();
+  channelComposerInput.value = cur ? `${cur}\n${line}` : line;
+  channelComposerInput.dispatchEvent(new Event('input'));
+  closeFichaModal();
+  channelComposerInput.focus();
+  loadCiLinks(id);
+});
+
+async function loadCiLinks(prospectId) {
+  const { data, error } = await supabase
+    .from('tracked_links')
+    .select('id, code, label, clicks, last_click_at, created_at')
+    .eq('prospect_id', prospectId)
+    .order('created_at', { ascending: false })
+    .limit(20);
+  if (state.channelActiveProspectId !== prospectId) return;
+  const rows = error ? [] : data ?? [];
+  const seen = rows.filter((l) => l.clicks > 0).length;
+  ciLinksCountEl.textContent = seen;
+  ciLinksCountEl.hidden = !seen;
+  ciLinksListEl.innerHTML = rows.length
+    ? rows
+        .map(
+          (l) => `<div class="task-item${l.clicks ? '' : ' is-muted'}">
+      <div class="task-body">
+        <b>🏡 ${escapeHtml(l.label)}</b>
+        <small class="${l.clicks ? 'link-seen' : 'muted'}">${l.clicks ? `👀 ${l.clicks} ${l.clicks === 1 ? 'visita' : 'visitas'} · última ${agTimeAgo(l.last_click_at)}` : `Sin abrir · enviada ${agTimeAgo(l.created_at)}`}</small>
+        <small class="muted">${escapeHtml(trackedUrl(l.code))}</small>
+      </div>
+    </div>`
+        )
+        .join('')
+    : '<p class="muted" style="margin:0;">Aún no le enviaste fichas. Usa 📎 › Ficha con seguimiento.</p>';
+}
 
 function closeChannelThread() {
   state.channelActiveProspectId = null;
@@ -5503,6 +5633,7 @@ composerAttachPanel.addEventListener('click', (ev) => {
   if (!opt) return;
   composerAttachPanel.hidden = true;
   const type = opt.dataset.attach;
+  if (type === 'ficha') return openFichaModal();
   composerFileInput.accept = type === 'image' ? 'image/*' : type === 'video' ? 'video/*' : '*/*';
   composerFileInput.dataset.mediaType = type;
   composerFileInput.click();
@@ -7521,7 +7652,7 @@ async function loadAgenda() {
   const endOfToday = new Date(startOfDay(new Date()).getTime() + 86400000).toISOString();
   const [inbox, extra, appts, tasks] = await Promise.all([
     supabase.from('prospect_inbox').select('*'),
-    supabase.from('prospects').select('id, calif_urgencia, snoozed_until, attended_at'),
+    supabase.from('prospects').select('id, calif_urgencia, snoozed_until, attended_at, fichas_vistas'),
     supabase.from('appointments').select('*').neq('status', 'cancelada').gte('scheduled_at', since).order('scheduled_at'),
     supabase.from('tasks').select('*').eq('status', 'pendiente').lt('due_at', endOfToday).order('due_at').limit(100),
   ]);
@@ -7575,7 +7706,8 @@ function computeAgendaQueue() {
     const refTs = r.last_message_at ?? r.created_at;
     const mins = (now - new Date(refTs).getTime()) / 60000;
     const frescura = mins <= 5 ? 100 : mins <= 60 ? 80 : mins <= 1440 ? 50 : mins <= 4320 ? 25 : 0;
-    const momentum = Math.max(0, Math.min(100, r.score ?? 0));
+    // Abrir fichas con seguimiento calienta al lead aunque la IA no haya subido su score.
+    const momentum = Math.max(0, Math.min(100, (r.score ?? 0) + (r.fichas_vistas ?? 0) * 10));
     r.signals = { urgencia: Math.round(urgencia), valor, frescura, momentum };
     r.priority = Math.round(urgencia * 0.35 + valor * 0.25 + frescura * 0.25 + momentum * 0.15);
     r.reasons = agReasons(r, mins);
@@ -7591,6 +7723,7 @@ function agReasons(r, mins) {
   else if (r.last_message_role === 'user') out.push(['💬', 'Esperando respuesta', `escribió ${agTimeAgo(r.last_message_at)}`]);
   if (r.label === 'CALIFICADO') out.push(['🔥', 'Lead caliente', `calificado por la IA con score ${r.score ?? 0}/100`]);
   if (r.horizonte_meses != null && r.horizonte_meses <= 3) out.push(['⚡', 'Urgencia alta', `quiere cerrar en ${r.horizonte_meses} ${r.horizonte_meses === 1 ? 'mes' : 'meses'}`]);
+  if (r.fichas_vistas) out.push(['👀', 'Vio fichas de propiedades', `${r.fichas_vistas} ${r.fichas_vistas === 1 ? 'visita' : 'visitas'} a los links enviados`]);
   if (r.presupuesto) out.push(['💰', 'Presupuesto definido', agMoney(r.presupuesto, r.presupuesto_moneda)]);
   const pending = agendaState.appts.find((a) => a.prospect_id === r.id && a.status === 'por_confirmar');
   if (pending) out.push(['🗓', 'Cita por confirmar', `${agTimeAgo(pending.created_at)} la IA la detectó`]);

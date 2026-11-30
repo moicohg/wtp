@@ -152,5 +152,23 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  return new Response(JSON.stringify({ toAgent, toOwner, reactivated }), { headers: { 'content-type': 'application/json' } });
+  // Lead que abrió una ficha con seguimiento varias veces (lo marca register_link_click).
+  let interest = 0;
+  const { data: hot, error: hotError } = await supabase.rpc('link_interest_alerts');
+  if (hotError) console.error('[lead-alerts] no se pudo consultar fichas vistas:', hotError.message);
+  for (const l of (hot ?? []) as InterestLink[]) {
+    const agentPhone = digits(l.agent_phone);
+    const targets = agentPhone ? [agentPhone] : l.alert_phones.map(digits).filter(Boolean);
+    const text = `👀 *Lead interesado*\n\n${l.lead_name} (${l.lead_phone}) en el canal ${l.vendor_name} abrió ${l.clicks} veces la ficha "${l.label}".\n\nLlámalo hoy: está caliente.`;
+    let sent = targets.length === 0;
+    for (const phone of targets) {
+      if (await sendAlert(l, phone, text)) sent = true;
+    }
+    if (sent) {
+      await supabase.from('tracked_links').update({ interest_alert_pending: false }).eq('id', l.link_id);
+      if (targets.length) interest++;
+    }
+  }
+
+  return new Response(JSON.stringify({ toAgent, toOwner, reactivated, interest }), { headers: { 'content-type': 'application/json' } });
 });

@@ -178,6 +178,43 @@ async function runAppointmentMessages() {
   return out;
 }
 
+// ── Mensaje tras abrir una ficha con seguimiento (migración 20261130500000) ─
+interface LinkFollowup {
+  link_id: string;
+  prospect_id: string;
+  vendor_id: string;
+  phone: string;
+  nombre: string | null;
+  label: string;
+  template: string;
+}
+
+async function runLinkFollowups() {
+  const out = { sent: 0, failed: 0 };
+  const { data, error } = await supabase.rpc('claim_link_followups');
+  if (error) {
+    console.error('[automation-runner] mensajes de fichas falló:', error.message);
+    return out;
+  }
+  for (const f of (data ?? []) as LinkFollowup[]) {
+    const text = renderMessage(f.template.replace(/\{\{\s*propiedad\s*\}\}/gi, f.label), f.nombre);
+    try {
+      const vendor = await vendorOf(f.vendor_id);
+      if (!vendor) throw new Error('Canal no encontrado');
+      if (!text) throw new Error('Mensaje vacío');
+      await sendText(vendor, f.phone, text);
+    } catch (e) {
+      await supabase.from('tracked_links').update({ followup_msg_sent_at: null }).eq('id', f.link_id);
+      console.warn('[automation-runner] no se pudo enviar el mensaje de la ficha', f.link_id, e);
+      out.failed++;
+      continue;
+    }
+    await supabase.from('messages').insert({ prospect_id: f.prospect_id, role: 'assistant', content: text, by_automation: true });
+    out.sent++;
+  }
+  return out;
+}
+
 Deno.serve(async (req: Request) => {
   const secret = Deno.env.get('CRON_SECRET');
   if (!secret || req.headers.get('x-cron-secret') !== secret) {
@@ -259,6 +296,7 @@ Deno.serve(async (req: Request) => {
   }
 
   const citas = await runAppointmentMessages();
+  const fichas = await runLinkFollowups();
 
-  return new Response(JSON.stringify({ ...result, followups, citas }), { headers: { 'content-type': 'application/json' } });
+  return new Response(JSON.stringify({ ...result, followups, citas, fichas }), { headers: { 'content-type': 'application/json' } });
 });
