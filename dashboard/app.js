@@ -409,7 +409,10 @@ const origenMeta = (v) => ORIGEN_OPTIONS.find((o) => o.value === (v ?? '')) ?? O
 const DEFAULT_STAGES = [
   { key: 'nuevo', label: 'Nuevo', icon: '🆕', color: '#6b7280', is_system: true },
   { key: 'calificado', label: 'Calificado', icon: '🔥', color: '#d1352a', is_system: true },
+  { key: 'cotizado', label: 'Cotizado', icon: '🧾', color: '#0891b2', is_system: true },
   { key: 'cita_agendada', label: 'Cita agendada', icon: '📅', color: '#7c3aed', is_system: true },
+  { key: 'negociacion', label: 'Negociación', icon: '🤝', color: '#ea580c', is_system: true },
+  { key: 'lote_separado', label: 'Lote separado', icon: '📌', color: '#16a34a', is_system: true },
   { key: 'por_depositar', label: 'Por depositar', icon: '📦', color: '#e0a83f', is_system: true },
   { key: 'venta', label: 'Venta', icon: '🛒', color: '#3763d6', is_system: true },
   { key: 'seguimiento', label: 'En seguimiento', icon: '🔁', color: '#0e7490', is_system: true },
@@ -1728,6 +1731,7 @@ document.getElementById('citas-save-btn')?.addEventListener('click', async () =>
   }
   fillCitasSettings(data);
   fillFichasSettings(data);
+  fillHumanoSettings(data);
   citasEls.status.textContent = 'Guardado ✓';
   citasEls.status.className = 'settings-status ok';
 });
@@ -1765,6 +1769,35 @@ document.getElementById('fichas-save-btn')?.addEventListener('click', async () =
   fillFichasSettings(data);
   fichasStatus.textContent = 'Guardado ✓';
   fichasStatus.className = 'settings-status ok';
+});
+
+// ── Atención humana (followup_settings.ia_pausa_horas) ──────────────────────
+const humanoHoras = document.getElementById('humano-horas');
+const humanoStatus = document.getElementById('humano-status');
+function fillHumanoSettings(s) {
+  if (!humanoHoras) return;
+  const v = String(s?.ia_pausa_horas ?? 4);
+  if (![...humanoHoras.options].some((o) => o.value === v)) humanoHoras.insertAdjacentHTML('beforeend', `<option value="${v}">${v} horas</option>`);
+  humanoHoras.value = v;
+  humanoStatus.textContent = '';
+  humanoStatus.className = 'settings-status';
+}
+document.getElementById('humano-save-btn')?.addEventListener('click', async () => {
+  humanoStatus.textContent = 'Guardando…';
+  humanoStatus.className = 'settings-status';
+  const { data, error } = await supabase
+    .from('followup_settings')
+    .upsert({ organization_id: state.me.organization.id, ia_pausa_horas: Number(humanoHoras.value) || 4 }, { onConflict: 'organization_id' })
+    .select('*')
+    .single();
+  if (error) {
+    humanoStatus.textContent = `Error: ${error.message}`;
+    humanoStatus.className = 'settings-status err';
+    return;
+  }
+  fillHumanoSettings(data);
+  humanoStatus.textContent = 'Guardado ✓';
+  humanoStatus.className = 'settings-status ok';
 });
 
 async function loadFollowupSettings() {
@@ -4203,6 +4236,8 @@ const STAGE_AUTO_HINT = {
   nuevo: 'Aquí entran los leads nuevos',
   calificado: 'El lead llega solo cuando la IA lo califica',
   cita_agendada: 'El lead llega solo cuando se agenda una cita',
+  cotizado: 'El lead llega solo cuando la IA le da un cálculo para lo que eligió',
+  negociacion: 'El lead llega solo cuando pide separar un lote o negociar',
   seguimiento: 'El lead llega solo cuando deja de contestar (seguimiento automático)',
   nutricion: 'El lead llega solo cuando termina el seguimiento sin responder',
 };
@@ -4557,6 +4592,7 @@ async function refreshChannelProspects(vendorId) {
     if (p) {
       setPerfilChip(p.perfil);
       setEtapaChip(p.etapa);
+      setIaPauseUI(p);
       setIaToggleUI(p.ia_enabled);
       setEstadoPill(p.estado_conversacion);
       setTempMeter(p.score, p.label);
@@ -4633,6 +4669,7 @@ async function openChannelProspect(prospectId) {
   setOrigenChip(p.origen);
   ciOrigenDetalle.value = p.origen_detalle ?? '';
   setIaToggleUI(p.ia_enabled);
+  setIaPauseUI(p);
   closeCtDropdowns();
 
   setEstadoPill(p.estado_conversacion);
@@ -4678,7 +4715,7 @@ const ciTasksCountEl = document.getElementById('ci-tasks-count');
 const ciTaskTitle = document.getElementById('ci-task-title');
 const ciTaskDue = document.getElementById('ci-task-due');
 
-const TASK_KIND_ICON = { manual: '📝', calificado: '🔥', silencio: '📞', reactivado: '🔔', cita: '🏠', reconfirmar: '⚠️', asistencia: '❓', no_asistio: '🚫', interes: '👀' };
+const TASK_KIND_ICON = { manual: '📝', calificado: '🔥', silencio: '📞', reactivado: '🔔', cita: '🏠', reconfirmar: '⚠️', asistencia: '❓', no_asistio: '🚫', interes: '👀', revisar_ia: '🤖', derivado: '🙋' };
 
 function renderCiResumen(p) {
   const text = p?.resumen_ia ?? '';
@@ -4937,6 +4974,22 @@ function renderChannelThread(messages) {
   channelThreadBodyEl.innerHTML = messages.map((m) => `<div class="bubble bubble-${m.role}">${renderMessageContent(m)}</div>`).join('');
   channelThreadBodyEl.scrollTop = channelThreadBodyEl.scrollHeight;
 }
+
+// IA en pausa porque un asesor tomó la conversación (prospects.ia_pausada_hasta).
+const ctIaPause = document.getElementById('ct-ia-pause');
+function setIaPauseUI(p) {
+  const until = p?.ia_pausada_hasta ? new Date(p.ia_pausada_hasta) : null;
+  const active = Boolean(until && until.getTime() > Date.now());
+  ctIaPause.hidden = !active;
+  if (active) {
+    const when = sameDay(until, new Date()) ? agTime(until) : `${until.toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })} ${agTime(until)}`;
+    ctIaPause.textContent = `⏸ IA en pausa hasta ${when} · Reanudar`;
+  }
+}
+ctIaPause?.addEventListener('click', async () => {
+  await updateActiveProspect({ ia_pausada_hasta: null, ia_pausa_motivo: null });
+  setIaPauseUI(state.channelProspects.find((x) => x.id === state.channelActiveProspectId));
+});
 
 function setIaToggleUI(enabled) {
   ctIaToggle.textContent = enabled ? '🤖 IA On' : '🤖 IA Off';

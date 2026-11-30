@@ -339,6 +339,34 @@
           </div>
         </div>
 
+        <div class="avail-config-card followup-card" id="humano-card">
+          <div class="avail-config-card-row">
+            <div class="avail-config-card-icon">🙋</div>
+            <div class="avail-config-card-text">
+              <strong>Atención humana</strong>
+              <p class="muted">Cuando un asesor escribe en un chat (desde el panel o, en canales de Meta, desde la app de WhatsApp Business), la IA deja de responder en ese chat y vuelve sola después de este tiempo. En el chat aparece "IA en pausa" para reanudarla antes.</p>
+            </div>
+          </div>
+          <div class="followup-fields">
+            <label class="field-group">
+              <span class="cf-type-field-label">La IA vuelve a responder después de</span>
+              <select id="humano-horas">
+                <option value="1">1 hora</option>
+                <option value="2">2 horas</option>
+                <option value="4">4 horas</option>
+                <option value="8">8 horas</option>
+                <option value="12">12 horas</option>
+                <option value="24">24 horas</option>
+                <option value="48">48 horas</option>
+              </select>
+            </label>
+          </div>
+          <div class="settings-actions">
+            <span id="humano-status" class="settings-status"></span>
+            <button type="button" class="btn btn-primary" id="humano-save-btn">Guardar</button>
+          </div>
+        </div>
+
         <div class="avail-config-card followup-card" id="fichas-card">
           <div class="avail-config-card-row">
             <div class="avail-config-card-icon">👀</div>
@@ -923,6 +951,7 @@
                   </div>
 
                   <button type="button" class="ct-chip" id="ct-ia-toggle">🤖 IA On</button>
+                  <button type="button" class="ct-chip ct-chip-pause" id="ct-ia-pause" title="Un asesor tomó la conversación. Toca para que la IA vuelva a responder ya." hidden></button>
                 </div>
               </div>
               <div class="channel-thread-body" id="channel-thread-body"></div>

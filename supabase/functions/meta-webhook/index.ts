@@ -1,7 +1,8 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { detectAppointment } from '../_shared/appointments.ts';
 import { settleBurst, withoutPending } from '../_shared/burst.ts';
-import { alreadyStored, flagStuck, loadRecentHistory, logRun, prospectUpdates, refreshSummary, runAgentTurn, type AgentResult } from '../_shared/agent.ts';
+import { alreadyStored, flagStuck, handoffTask, loadRecentHistory, logRun, pauseHours, prospectUpdates, refreshSummary, runAgentTurn, type AgentResult } from '../_shared/agent.ts';
+import { legacyCallAI, legacyUpdates, type ClaudeReply } from '../_shared/legacy-ai.ts';
 import { agendaEnabled, aiAllowed, getOrgUsage } from '../_shared/limits.ts';
 import { AIError, classifyAIError, recordAIError, recordAIOk } from '../_shared/ai-health.ts';
 import { adReferralFromMeta, markAdOrigin } from '../_shared/origin.ts';
@@ -20,6 +21,7 @@ interface Vendor {
   ai_api_key: string;
   system_prompt: string | null;
   ia_enabled: boolean;
+  agente_v2?: boolean;
 }
 
 interface Prospect {
@@ -47,6 +49,7 @@ interface Prospect {
   memoria?: Record<string, unknown> | null;
   memoria_resumen?: string | null;
   memoria_resumen_hasta?: string | null;
+  ia_pausada_hasta?: string | null;
 }
 
 interface Message {
@@ -353,8 +356,21 @@ Deno.serve(async (req: Request) => {
           if (await alreadyStored(supabase, prospect.id, externalId)) continue;
           await markAdOrigin(supabase, prospect, adReferralFromMeta(message));
 
-          // 3. Historial: los últimos mensajes en orden (antes se cargaban los 20 más viejos).
-          const history = (await loadRecentHistory(supabase, prospect.id)) as Message[];
+          // 3. Historial. Fase 1 (vendors.agente_v2): los últimos mensajes en orden. Lógica anterior: los
+          //    20 más viejos (se mantiene igual en los canales que aún no pasan a la Fase 1).
+          const v2 = vendor.agente_v2 === true;
+          let history: Message[];
+          if (v2) {
+            history = (await loadRecentHistory(supabase, prospect.id)) as Message[];
+          } else {
+            const { data: historyRows } = await supabase
+              .from('messages')
+              .select('role, content')
+              .eq('prospect_id', prospect.id)
+              .order('created_at', { ascending: true })
+              .limit(20);
+            history = (historyRows ?? []) as Message[];
+          }
 
           // 4. Guardar mensaje del usuario ANTES de llamar a la IA
           // (así queda en DB aunque la IA falle)
@@ -382,62 +398,104 @@ Deno.serve(async (req: Request) => {
             continue;
           }
 
+          // Un asesor tomó la conversación (trigger pause_ai_on_human_message): la IA espera a que venza la pausa.
+          if (prospect.ia_pausada_hasta && new Date(prospect.ia_pausada_hasta).getTime() > Date.now()) {
+            console.log('[ia] pausada por atención humana hasta', prospect.ia_pausada_hasta, '— lead', prospect.id);
+            continue;
+          }
+
           // 5. Si el cliente sigue escribiendo, responde solo el handler del último mensaje y con todo junto.
           const earlier = saved ? await settleBurst(supabase, prospect.id, saved.id) : [];
           if (earlier === null) continue;
           const fullText = [...earlier, text].join('\n');
           const priorHistory = saved ? withoutPending(history) : history;
 
-          // 5b. Turno del agente: prompt del canal + capa técnica + ficha y memoria del lead + historial reciente.
-          let result: AgentResult;
-          try {
-            result = await runAgentTurn({ vendor, prospect, recent: priorHistory, userText: fullText, defaultPrompt: DEFAULT_SYSTEM_PROMPT });
-            await recordAIOk(supabase, vendor);
-          } catch (e) {
-            // Sin IA no se responde: el mensaje del cliente ya quedó guardado para que lo atienda una persona.
-            const aiErr = e instanceof AIError ? e : new AIError('other', String(e instanceof Error ? e.message : e).slice(0, 300));
-            console.error('[ia] fallo de la IA, canal', vendor.name, aiErr.kind, aiErr.detail);
-            await recordAIError(supabase, vendor, aiErr);
-            await logRun(supabase, { organization_id: vendor.organization_id, prospect_id: prospect.id, vendor_id: vendor.id, source: 'meta', provider: vendor.ai_provider, model: vendor.ai_model, error: `${aiErr.kind}: ${aiErr.detail}` });
-            continue;
+          // 5b. Respuesta de la IA. Canales con la Fase 1: agente con memoria y antibucle. Resto: lógica anterior.
+          let replyText: string;
+          let replyLabel: string | null;
+          let replyScore: number | null;
+          let replyExt: { zona?: string | null; presupuesto?: number | null };
+          if (v2) {
+            let result: AgentResult;
+            try {
+              result = await runAgentTurn({ vendor, prospect, recent: priorHistory, userText: fullText, defaultPrompt: DEFAULT_SYSTEM_PROMPT });
+              await recordAIOk(supabase, vendor);
+            } catch (e) {
+              // Sin IA no se responde: el mensaje del cliente ya quedó guardado para que lo atienda una persona.
+              const aiErr = e instanceof AIError ? e : new AIError('other', String(e instanceof Error ? e.message : e).slice(0, 300));
+              console.error('[ia] fallo de la IA, canal', vendor.name, aiErr.kind, aiErr.detail);
+              await recordAIError(supabase, vendor, aiErr);
+              await logRun(supabase, { organization_id: vendor.organization_id, prospect_id: prospect.id, vendor_id: vendor.id, source: 'meta', provider: vendor.ai_provider, model: vendor.ai_model, error: `${aiErr.kind}: ${aiErr.detail}` });
+              continue;
+            }
+            await logRun(supabase, { organization_id: vendor.organization_id, prospect_id: prospect.id, vendor_id: vendor.id, source: 'meta', provider: vendor.ai_provider, model: vendor.ai_model, result });
+
+            // Antibucle: la IA iba a repetirse aun después de corregirla. No se envía y lo atiende una persona.
+            if (result.blocked || !result.reply) {
+              await supabase.from('prospects').update({ memoria: result.memoria }).eq('id', prospect.id);
+              await flagStuck(supabase, prospect.id, fullText);
+              continue;
+            }
+
+            // 6. Guardar respuesta del asistente
+            await supabase.from('messages').insert([
+              { prospect_id: prospect.id, role: 'assistant', content: result.reply, by_ai: true },
+            ]);
+
+            // 7. Actualizar el lead: datos extraídos, memoria y, si corresponde, derivación a un asesor.
+            const updates = prospectUpdates(prospect, result);
+            if (result.handoff) updates.ia_pausada_hasta = new Date(Date.now() + (await pauseHours(supabase, vendor.organization_id)) * 3600_000).toISOString();
+            await supabase.from('prospects').update(updates).eq('id', prospect.id);
+            if (result.handoff) await handoffTask(supabase, prospect.id, result.handoff.motivo, fullText);
+
+            // Enviar respuesta vía Meta Cloud API
+            await sendMetaMessage(phoneNumberId, vendor.meta_access_token, from, result.reply);
+
+            // Resumen acumulado de la parte vieja del chat (no bloquea: la respuesta ya salió).
+            await refreshSummary(supabase, vendor, prospect);
+
+            replyText = result.reply;
+            replyLabel = result.label;
+            replyScore = result.score;
+            replyExt = result.extracted as typeof replyExt;
+          } else {
+            let aiReply: ClaudeReply;
+            try {
+              aiReply = await legacyCallAI(vendor, priorHistory, fullText, prospect, DEFAULT_SYSTEM_PROMPT);
+              await recordAIOk(supabase, vendor);
+            } catch (e) {
+              const aiErr = e instanceof AIError ? e : new AIError('other', String(e instanceof Error ? e.message : e).slice(0, 300));
+              console.error('[ia] fallo de la IA, canal', vendor.name, aiErr.kind, aiErr.detail);
+              await recordAIError(supabase, vendor, aiErr);
+              continue;
+            }
+            await supabase.from('messages').insert([
+              { prospect_id: prospect.id, role: 'assistant', content: aiReply.reply, by_ai: true },
+            ]);
+            await supabase.from('prospects').update(legacyUpdates(prospect, aiReply)).eq('id', prospect.id);
+            await sendMetaMessage(phoneNumberId, vendor.meta_access_token, from, aiReply.reply);
+
+            replyText = aiReply.reply;
+            replyLabel = aiReply.label;
+            replyScore = aiReply.score;
+            replyExt = aiReply.extracted ?? {};
           }
-          await logRun(supabase, { organization_id: vendor.organization_id, prospect_id: prospect.id, vendor_id: vendor.id, source: 'meta', provider: vendor.ai_provider, model: vendor.ai_model, result });
-
-          // Antibucle: la IA iba a repetirse aun después de corregirla. No se envía y lo atiende una persona.
-          if (result.blocked || !result.reply) {
-            await supabase.from('prospects').update({ memoria: result.memoria }).eq('id', prospect.id);
-            await flagStuck(supabase, prospect.id, fullText);
-            continue;
-          }
-
-          // 6. Guardar respuesta del asistente
-          await supabase.from('messages').insert([
-            { prospect_id: prospect.id, role: 'assistant', content: result.reply, by_ai: true },
-          ]);
-
-          // 7. Actualizar el lead: datos extraídos, memoria y, si el prompt los da, score y etiqueta.
-          await supabase.from('prospects').update(prospectUpdates(prospect, result)).eq('id', prospect.id);
-
-          // 7. Enviar respuesta vía Meta Cloud API
-          await sendMetaMessage(phoneNumberId, vendor.meta_access_token, from, result.reply);
-
-          // Resumen acumulado de la parte vieja del chat (no bloquea: la respuesta ya salió).
-          await refreshSummary(supabase, vendor, prospect);
 
           // ¿Quedó una cita? No bloquea la respuesta ya enviada.
           try {
-            if (agendaEnabled(usage)) await detectAppointment(supabase, vendor, prospect, priorHistory, fullText, result.reply);
+            if (agendaEnabled(usage)) await detectAppointment(supabase, vendor, prospect, priorHistory, fullText, replyText);
           } catch (e) {
             console.warn('[agenda] no se pudo detectar cita:', e);
           }
 
-          // 8. Notificar al vendedor si el prospecto queda CALIFICADO
-          if (result.label === 'CALIFICADO' && prospect.label !== 'CALIFICADO' && vendor.phone_number) {
-            const ext = result.extracted as { zona?: string; presupuesto?: number };
-            const score = result.score ?? prospect.score;
-            const zona = ext.zona ?? prospect.zona ?? 'zona no especificada';
-            const presupuesto = ext.presupuesto ?? prospect.presupuesto;
-            const presStr = presupuesto ? `${presupuesto.toLocaleString('es-PE')} ${prospect.presupuesto_moneda ?? ''}`.trim() : 'presupuesto no capturado';
+          // 8. Notificar al vendedor si el prospecto queda CALIFICADO (con la Fase 1, solo la primera vez)
+          if (replyLabel === 'CALIFICADO' && (!v2 || prospect.label !== 'CALIFICADO') && vendor.phone_number) {
+            const score      = replyScore ?? prospect.score;
+            const zona       = replyExt.zona ?? prospect.zona ?? 'zona no especificada';
+            const presupuesto = replyExt.presupuesto ?? prospect.presupuesto;
+            const presStr    = presupuesto
+              ? `$${presupuesto.toLocaleString('es-MX')} MXN`
+              : 'presupuesto no capturado';
             const notif = `🏠 *Nuevo prospecto CALIFICADO*\n\n📱 Teléfono: ${from}\n⭐ Score: ${score}/100\n📍 Zona: ${zona}\n💰 Presupuesto: ${presStr}\n\nResponde a su WhatsApp para contactarlo.`;
             await sendMetaMessage(phoneNumberId, vendor.meta_access_token, vendor.phone_number, notif);
           }

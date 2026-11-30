@@ -42,6 +42,18 @@ interface ReactivatedLead {
   alert_phones: string[];
 }
 
+interface DerivedLead {
+  prospect_id: string;
+  organization_id: string;
+  vendor_id: string;
+  vendor_name: string;
+  lead_name: string;
+  lead_phone: string;
+  motivo: string;
+  agent_phone: string | null;
+  alert_phones: string[];
+}
+
 interface InterestLink {
   link_id: string;
   prospect_id: string;
@@ -184,5 +196,23 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  return new Response(JSON.stringify({ toAgent, toOwner, reactivated, interest }), { headers: { 'content-type': 'application/json' } });
+  // La IA derivó el chat a un asesor (pidió una persona, quiere separar o negociar).
+  let derived = 0;
+  const { data: der, error: derError } = await supabase.rpc('leads_derived');
+  if (derError) console.error('[lead-alerts] no se pudo consultar derivados:', derError.message);
+  for (const l of (der ?? []) as DerivedLead[]) {
+    const agentPhone = digits(l.agent_phone);
+    const targets = agentPhone ? [agentPhone] : l.alert_phones.map(digits).filter(Boolean);
+    const text = `🙋 *Atender ahora*\n\n${l.lead_name} (${l.lead_phone}) en el canal ${l.vendor_name}: ${l.motivo.toLowerCase()}.\n\nLa IA quedó en pausa en ese chat. Escríbele tú.`;
+    let sent = targets.length === 0;
+    for (const phone of targets) {
+      if (await sendAlert(l, phone, text)) sent = true;
+    }
+    if (sent) {
+      await supabase.from('prospects').update({ aviso_derivado: null }).eq('id', l.prospect_id);
+      if (targets.length) derived++;
+    }
+  }
+
+  return new Response(JSON.stringify({ toAgent, toOwner, reactivated, interest, derived }), { headers: { 'content-type': 'application/json' } });
 });

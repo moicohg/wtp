@@ -257,6 +257,16 @@ Migración `20261201000000_memoria_ia.sql` y módulo `supabase/functions/_shared
 - **Auditoría** (`ai_runs`): modelo, latencia, tokens, intentos, bucle, bloqueo y error de cada llamada; la ven los admins; se borra a los 90 días.
 - **Laboratorio** (`ai-lab`): simula turnos con el prompt y la clave reales de un canal sin enviar WhatsApp ni tocar leads (admin con sesión, o `x-cron-secret` para pruebas internas).
 
+### Piloto por canal, atención humana y estados clave
+
+Migración `20261201100000_piloto_y_atencion_humana.sql`.
+
+- **Piloto**: la Fase 1 corre solo en canales con `vendors.agente_v2 = true` (hoy: Zeben). El resto sigue con la lógica anterior, aislada en `_shared/legacy-ai.ts` (historial de los 20 mensajes más viejos, sin capa técnica). Para pasar un canal: `update vendors set agente_v2 = true where id = …`. La idempotencia de webhooks (`external_id`) rige en todos.
+- **Atención humana** (todos los canales): el trigger `pause_ai_on_human_message` pausa la IA en el chat cuando una persona escribe (panel o eco de la app de WhatsApp Business en Meta; en canales QR lo escrito desde el celular no llega al CRM) durante `followup_settings.ia_pausa_horas` (4 por defecto, en Automatización › Atención humana). El chat muestra "⏸ IA en pausa hasta … · Reanudar".
+- **Derivación** (Fase 1): si el cliente pide un asesor, quiere separar o negociar, la IA responde una vez, se pausa, crea la tarea `derivado` y `lead-alerts` avisa al asesor (`leads_derived()`); separar/negociar mueve el lead a Negociación.
+- **Estados**: Cotizado (automático cuando `memoria.enviado.cotizacion` pasa a true), Negociación (automático al derivar por separación/negociación) y Lote separado (manual). `etapa_rango()` asegura que los movimientos automáticos solo avancen. Lote separado no entra al seguimiento por silencio.
+- Las cotizaciones salen del prompt comercial; para detalles la IA ofrece una llamada (no hay motor de cotizaciones).
+
 ### Etapas automáticas y columnas por empresa
 
 Migración `20261130300000_etapas_automaticas.sql`. `prospects.etapa` es solo el avance de la venta (la temperatura vive en `label`). Columnas del sistema: Nuevo (etapa `null`) → Calificado → Cita agendada → Por depositar → Venta · En seguimiento · Nutrición · Lead perdido.

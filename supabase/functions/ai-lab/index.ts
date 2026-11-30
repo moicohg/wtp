@@ -57,6 +57,7 @@ Deno.serve(async (req) => {
       attempts: result.attempts,
       loop_detected: result.loopDetected,
       blocked: result.blocked,
+      handoff: result.handoff,
       usage: result.usage,
       latency_ms: result.latencyMs,
       context: techStart >= 0 ? result.systemPrompt.slice(techStart) : result.systemPrompt.slice(-6000),
