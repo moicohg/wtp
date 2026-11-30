@@ -1,6 +1,6 @@
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-interface AiVendor {
+export interface AiVendor {
   ai_provider: string;
   ai_model: string;
   ai_api_key: string;
@@ -16,12 +16,13 @@ const APPOINTMENT_HINT =
 
 const LIMA_UTC_OFFSET = '-05:00'; // Perú no tiene horario de verano
 
-async function askAI(vendor: AiVendor, system: string, user: string): Promise<string> {
+// También la usa lead-summary (resumen del lead para el asesor).
+export async function askAI(vendor: AiVendor, system: string, user: string, maxTokens = 300): Promise<string> {
   if (vendor.ai_provider === 'anthropic') {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'x-api-key': vendor.ai_api_key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model: vendor.ai_model, max_tokens: 300, system, messages: [{ role: 'user', content: user }] }),
+      body: JSON.stringify({ model: vendor.ai_model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] }),
     });
     return (await r.json()).content?.[0]?.text ?? '';
   }
@@ -31,7 +32,7 @@ async function askAI(vendor: AiVendor, system: string, user: string): Promise<st
       headers: { Authorization: `Bearer ${vendor.ai_api_key}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         model: vendor.ai_model,
-        max_tokens: 300,
+        max_tokens: maxTokens,
         messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
       }),
     });
@@ -46,7 +47,7 @@ async function askAI(vendor: AiVendor, system: string, user: string): Promise<st
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts: [{ text: user }] }],
-        generationConfig: { maxOutputTokens: 300 },
+        generationConfig: { maxOutputTokens: maxTokens },
       }),
     }
   );

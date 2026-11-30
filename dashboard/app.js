@@ -1632,6 +1632,7 @@ const followupAutomation = document.getElementById('followup-automation');
 const followupHint = document.getElementById('followup-hint');
 const followupStatus = document.getElementById('followup-status');
 const followupSaveBtn = document.getElementById('followup-save-btn');
+const followupResumenWa = document.getElementById('followup-resumen-wa');
 
 function renderFollowupHint() {
   const on = followupToggle.checked;
@@ -1652,8 +1653,9 @@ async function loadFollowupSettings() {
   if (!followupToggle) return;
   const { data, error } = await supabase.from('followup_settings').select('*').maybeSingle();
   if (error) console.error('Error cargando followup_settings:', error.message);
-  const s = data ?? { silence_enabled: false, silence_days: 1, automation_id: null };
+  const s = data ?? { silence_enabled: false, silence_days: 1, automation_id: null, resumen_whatsapp: false };
   followupToggle.checked = s.silence_enabled;
+  followupResumenWa.checked = Boolean(s.resumen_whatsapp);
   if (![...followupDays.options].some((o) => o.value === String(s.silence_days))) {
     followupDays.insertAdjacentHTML('beforeend', `<option value="${s.silence_days}">${s.silence_days} días</option>`);
   }
@@ -1686,6 +1688,7 @@ followupSaveBtn?.addEventListener('click', async () => {
       silence_enabled: followupToggle.checked,
       silence_days: Number(followupDays.value) || 1,
       automation_id: automationId,
+      resumen_whatsapp: followupResumenWa.checked,
     },
     { onConflict: 'organization_id' }
   );
@@ -4408,6 +4411,8 @@ async function openChannelProspect(prospectId) {
   ciZona.value = p.zona ?? '';
   ciPresupuesto.value = p.presupuesto ?? '';
   ciNotas.value = p.notas ?? '';
+  renderCiResumen(p);
+  loadCiTasks(p.id);
   ciStatus.textContent = '';
   ciStatus.className = 'settings-status';
 
@@ -4416,6 +4421,147 @@ async function openChannelProspect(prospectId) {
   renderChannelThread(messages);
   subscribeChannelThread(prospectId);
 }
+
+// ── Resumen IA y tareas del lead (ficha del chat) ───────────────────────────
+// El resumen lo escribe la Edge Function lead-summary; las tareas de sistema las crean triggers
+// (lead calificado, sin respuesta, reactivado, cita). Ver migración 20261130100000.
+
+const ciResumenEl = document.getElementById('ci-resumen');
+const ciResumenAtEl = document.getElementById('ci-resumen-at');
+const ciResumenBtn = document.getElementById('ci-resumen-btn');
+const ciTasksListEl = document.getElementById('ci-tasks-list');
+const ciTasksCountEl = document.getElementById('ci-tasks-count');
+const ciTaskTitle = document.getElementById('ci-task-title');
+const ciTaskDue = document.getElementById('ci-task-due');
+
+const TASK_KIND_ICON = { manual: '📝', calificado: '🔥', silencio: '📞', reactivado: '🔔', cita: '🏠' };
+
+function renderCiResumen(p) {
+  const text = p?.resumen_ia ?? '';
+  ciResumenEl.textContent = text || 'Sin resumen todavía. Se genera solo cuando el lead queda calificado o agenda una cita, o pídelo con "Actualizar".';
+  ciResumenEl.classList.toggle('muted', !text);
+  ciResumenAtEl.textContent = p?.resumen_ia_at ? `Actualizado ${agTimeAgo(p.resumen_ia_at)}` : '';
+}
+
+ciResumenBtn?.addEventListener('click', async () => {
+  const id = state.channelActiveProspectId;
+  if (!id) return;
+  ciResumenBtn.disabled = true;
+  ciResumenBtn.textContent = 'Generando…';
+  try {
+    const res = await fetch(`${FUNCTIONS_URL}/lead-summary`, {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ prospect_id: id }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `Error ${res.status}`);
+    const p = state.channelProspects.find((x) => x.id === id);
+    if (p) Object.assign(p, body);
+    if (state.channelActiveProspectId === id) renderCiResumen(p ?? body);
+  } catch (e) {
+    notify(`No se pudo generar el resumen: ${e.message}`);
+  } finally {
+    ciResumenBtn.disabled = false;
+    ciResumenBtn.textContent = '↻ Actualizar';
+  }
+});
+
+function fmtTaskDue(ts) {
+  const d = new Date(ts);
+  const overdue = d.getTime() < Date.now() && !sameDay(d, new Date());
+  const label = sameDay(d, new Date())
+    ? `Hoy ${agTime(ts)}`
+    : d.toLocaleDateString('es-PE', { weekday: 'short', day: 'numeric', month: 'short' }) + ` ${agTime(ts)}`;
+  return { label, overdue };
+}
+
+function taskItemHtml(t, { leadName } = {}) {
+  const due = fmtTaskDue(t.due_at);
+  return `<div class="task-item${t.status === 'hecha' ? ' is-done' : ''}" data-task="${t.id}">
+    <button type="button" class="task-check" data-task-act="toggle" aria-label="${t.status === 'hecha' ? 'Marcar como pendiente' : 'Marcar como hecha'}">${t.status === 'hecha' ? '✓' : ''}</button>
+    <div class="task-body">
+      <b>${TASK_KIND_ICON[t.kind] ?? '📝'} ${escapeHtml(t.title)}</b>
+      ${leadName ? `<small>${escapeHtml(leadName)}</small>` : ''}
+      ${t.detail ? `<small class="muted">${escapeHtml(t.detail)}</small>` : ''}
+      <small class="task-due${due.overdue && t.status === 'pendiente' ? ' is-overdue' : ''}">${escapeHtml(due.label)}</small>
+    </div>
+    ${t.source === 'manual' ? '<button type="button" class="btn-icon task-del" data-task-act="delete" title="Eliminar" aria-label="Eliminar">✕</button>' : '<button type="button" class="btn-icon task-del" data-task-act="dismiss" title="Descartar" aria-label="Descartar">✕</button>'}
+  </div>`;
+}
+
+async function loadCiTasks(prospectId) {
+  ciTasksListEl.innerHTML = '<p class="muted" style="margin:0;">Cargando…</p>';
+  const { data, error } = await supabase
+    .from('tasks')
+    .select('*')
+    .eq('prospect_id', prospectId)
+    .neq('status', 'descartada')
+    .order('status', { ascending: false }) // 'pendiente' antes que 'hecha'
+    .order('due_at');
+  if (state.channelActiveProspectId !== prospectId) return;
+  if (error) {
+    ciTasksListEl.innerHTML = `<p class="muted" style="margin:0;">No se pudieron cargar: ${escapeHtml(error.message)}</p>`;
+    return;
+  }
+  const rows = (data ?? []).filter((t) => t.status === 'pendiente' || Date.now() - new Date(t.done_at).getTime() < 7 * 86400000);
+  const pending = rows.filter((t) => t.status === 'pendiente').length;
+  ciTasksCountEl.textContent = pending;
+  ciTasksCountEl.hidden = !pending;
+  ciTasksListEl.innerHTML = rows.length ? rows.map((t) => taskItemHtml(t)).join('') : '<p class="muted" style="margin:0;">Sin tareas pendientes.</p>';
+}
+
+// Acciones comunes de una tarea (ficha y Agenda). Devuelve true si cambió algo.
+async function onTaskAction(ev) {
+  const btn = ev.target.closest('[data-task-act]');
+  const item = ev.target.closest('[data-task]');
+  if (!btn || !item) return false;
+  const id = item.dataset.task;
+  const act = btn.dataset.taskAct;
+  let error;
+  if (act === 'toggle') {
+    const done = item.classList.contains('is-done');
+    ({ error } = await supabase.from('tasks').update({ status: done ? 'pendiente' : 'hecha' }).eq('id', id));
+  } else if (act === 'dismiss') {
+    ({ error } = await supabase.from('tasks').update({ status: 'descartada' }).eq('id', id));
+  } else if (act === 'delete') {
+    if (!(await confirmDialog('¿Eliminar esta tarea?'))) return false;
+    ({ error } = await supabase.from('tasks').delete().eq('id', id));
+  }
+  if (error) {
+    notify(`No se pudo actualizar la tarea: ${error.message}`);
+    return false;
+  }
+  return true;
+}
+
+ciTasksListEl?.addEventListener('click', async (ev) => {
+  if (await onTaskAction(ev)) loadCiTasks(state.channelActiveProspectId);
+});
+
+document.getElementById('ci-task-add-btn')?.addEventListener('click', async () => {
+  const id = state.channelActiveProspectId;
+  const title = ciTaskTitle.value.trim();
+  if (!id || !title) return ciTaskTitle.focus();
+  const p = state.channelProspects.find((x) => x.id === id);
+  const due = ciTaskDue.value ? new Date(ciTaskDue.value) : new Date();
+  const { error } = await supabase.from('tasks').insert({
+    prospect_id: id,
+    title,
+    due_at: due.toISOString(),
+    agent_id: state.me.agent?.id ?? p?.handled_by_agent_id ?? null,
+  });
+  if (error) return notify(`No se pudo crear la tarea: ${error.message}`);
+  ciTaskTitle.value = '';
+  ciTaskDue.value = '';
+  loadCiTasks(id);
+});
+ciTaskTitle?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    document.getElementById('ci-task-add-btn').click();
+  }
+});
 
 function closeChannelThread() {
   state.channelActiveProspectId = null;
@@ -7103,6 +7249,7 @@ const agendaState = {
   rows: [], // leads visibles (inbox + campos de agenda)
   queue: [], // leads en cola, ya ordenados por prioridad
   appts: [],
+  tasks: [], // tareas pendientes para hoy (incluye vencidas)
   focusId: null,
   day: startOfDay(new Date()),
   filter: 'todos',
@@ -7165,11 +7312,15 @@ const heatOf = (r) => (r.label === 'CALIFICADO' ? 'caliente' : r.label === 'TIBI
 
 async function loadAgenda() {
   const since = new Date(Date.now() - 40 * 86400000).toISOString();
-  const [inbox, extra, appts] = await Promise.all([
+  const endOfToday = new Date(startOfDay(new Date()).getTime() + 86400000).toISOString();
+  const [inbox, extra, appts, tasks] = await Promise.all([
     supabase.from('prospect_inbox').select('*'),
     supabase.from('prospects').select('id, calif_urgencia, snoozed_until, attended_at'),
     supabase.from('appointments').select('*').neq('status', 'cancelada').gte('scheduled_at', since).order('scheduled_at'),
+    supabase.from('tasks').select('*').eq('status', 'pendiente').lt('due_at', endOfToday).order('due_at').limit(100),
   ]);
+  if (tasks.error) console.error('Error cargando tareas:', tasks.error.message);
+  agendaState.tasks = tasks.data ?? [];
   const error = inbox.error || extra.error || appts.error;
   if (error) {
     agFocusEl.innerHTML = `<p class="muted">No se pudo cargar la agenda: ${escapeHtml(error.message)}</p>`;
@@ -7192,6 +7343,7 @@ function subscribeAgenda() {
     .channel('agenda')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'appointments' }, refresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'prospects' }, refresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, refresh)
     .subscribe();
 }
 
@@ -7247,6 +7399,7 @@ function renderAgenda() {
   renderAgendaKpis();
   renderAgendaFocus();
   renderAgendaQueue();
+  renderAgendaTasks();
   renderAgendaPending();
   renderAgendaDay();
   const n = agendaState.queue.length;
@@ -7383,6 +7536,34 @@ function agApptName(a) {
   const r = agendaState.rows.find((x) => x.id === a.prospect_id);
   return r ? agDisplayName(r) : 'Lead';
 }
+
+// Tareas pendientes para hoy (incluye las vencidas). El asesor ve las de sus leads; el admin, todas.
+const agTasksEl = document.getElementById('ag-tasks');
+function renderAgendaTasks() {
+  const list = agendaState.tasks ?? [];
+  const overdue = list.filter((t) => fmtTaskDue(t.due_at).overdue).length;
+  agTasksEl.innerHTML = `
+    <div class="ag-pending-head ag-tasks-head"><span class="ag-kpi-icon">✅</span><div><b>Tareas de hoy (${list.length})</b><div class="ag-kpi-sub">${overdue ? `${overdue} vencida${overdue === 1 ? '' : 's'} · ` : ''}a quién llamar y por qué</div></div></div>
+    <div class="task-list ag-task-list">
+      ${list.length
+        ? list.map((t) => {
+            const r = agendaState.rows.find((x) => x.id === t.prospect_id);
+            return taskItemHtml(t, { leadName: r ? `${agDisplayName(r)} · ${agFormatPhone(r.phone)}` : 'Lead' }).replace(
+              '<div class="task-body">',
+              '<div class="task-body" data-task-open title="Abrir conversación">'
+            );
+          }).join('')
+        : '<p class="muted" style="margin:0;padding:4px 0;">Nada pendiente para hoy 🎉</p>'}
+    </div>`;
+}
+agTasksEl?.addEventListener('click', async (ev) => {
+  if (ev.target.closest('[data-task-open]') && !ev.target.closest('[data-task-act]')) {
+    const t = (agendaState.tasks ?? []).find((x) => x.id === ev.target.closest('[data-task]')?.dataset.task);
+    if (t) agOpenConversation(t.prospect_id);
+    return;
+  }
+  if (await onTaskAction(ev)) loadAgenda();
+});
 
 function renderAgendaPending() {
   const pending = agendaState.appts.filter((a) => a.status === 'por_confirmar');

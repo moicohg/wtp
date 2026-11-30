@@ -245,6 +245,16 @@ Configurable por empresa en Automatización (tabla `followup_settings`; migraci�
 - Si la inscripción se cancela por otro motivo (venta, perdido, chat cerrado, a mano, o se borra la cadencia), el lead sale del seguimiento.
 - En Leads, la lista y el kanban muestran la etiqueta "🔁 En seguimiento" o "❄️ Nutrición".
 
+### Tareas y resumen IA
+
+Migración `20261130100000_tareas_y_resumen_ia.sql`. Para que el asesor sepa a quién llamar hoy y por qué:
+
+- **Tareas** (`tasks`, hija de `prospects`): las crea una persona desde la ficha del chat o el sistema por triggers, una pendiente por lead y motivo (`kind`):
+  `calificado` (la IA lo calificó → "Contactar hoy"), `silencio` (entró al seguimiento por silencio → "Llamar: no contesta"), `reactivado` (volvió a escribir estando en seguimiento o nutrición) y `cita` (cita nueva → "Preparar ficha de la propiedad", vence el día anterior). Se asignan al asesor responsable. Si el lead llega a venta, se pierde o se descarta, las tareas de sistema pendientes se descartan; si se cancela la cita, también la suya.
+- Se ven en la ficha del chat (sección "Tareas", con alta manual) y en la Agenda ("Tareas de hoy", con las vencidas). El asesor ve las de sus leads; el admin, todas.
+- **Resumen IA** (`prospects.resumen_ia`): la Edge Function `lead-summary` resume el chat con la IA del canal (intención, presupuesto, zona, urgencia, objeciones y próximo paso). Se genera solo cuando el lead queda calificado o agenda una cita (`resumen_ia_motivo`, pg_cron cada 2 min) y a pedido con "Actualizar" en la ficha. Respeta el cupo de IA del plan.
+- Si la empresa activa "Enviar el resumen al asesor por WhatsApp" (`followup_settings.resumen_whatsapp`, en Automatización), el resumen automático también le llega al asesor por un canal QR conectado.
+
 ---
 
 ## Planes y límites por empresa
@@ -289,7 +299,8 @@ Tablas principales (todas en `public`):
 | `custom_fields` | Definición de campos personalizados (los valores van en `prospects.custom_field_values`) |
 | `automations` | Definición de automatizaciones y su audiencia |
 | `automation_enrollments` | Leads inscritos en una cadencia (`activa` / `completada` / `cancelada`). Tabla hija de `prospects`; una sola inscripción activa por lead y cadencia. `source`: `manual` (botón ⚡) o `silencio` (seguimiento automático) |
-| `followup_settings` | Seguimiento automático por silencio: activo, días de silencio y cadencia (una fila por empresa) |
+| `followup_settings` | Seguimiento automático por silencio (activo, días, cadencia) y envío del resumen IA por WhatsApp (una fila por empresa) |
+| `tasks` | Tareas por lead (`pendiente` / `hecha` / `descartada`), manuales o de sistema. Tabla hija de `prospects` |
 | `prospect_stage_log` | Cuándo un lead pasó a `por_depositar` o `venta` (lo escribe un trigger de `prospects.etapa`). Tabla hija de `prospects` |
 | `metric_targets` / `metric_spend` / `metric_adjustments` | Metas por etapa y alertas (una fila por empresa), inversión mensual y ajustes manuales del embudo (ver [Métricas](#métricas)) |
 | `agent_status_log` | Historial de estados de cada vendedor |
@@ -350,6 +361,7 @@ Al crear una empresa, un trigger siembra los roles "Administrador" (sistema) y "
 | `meta-exchange` | Panel (agregar canal Meta) | sesión + `config.manage_channels` | Intercambia el code de OAuth o acepta un token manual y crea el canal |
 | `purge-media` | pg_cron (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Borra los adjuntos con más de 90 días |
 | `automation-runner` | pg_cron cada 5 min (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Envía los pasos de las cadencias a los leads inscritos (ver [Cadencias](#cadencias)) |
+| `lead-summary` | pg_cron cada 2 min y el panel (`verify_jwt=false`) | `x-cron-secret` = `CRON_SECRET`, o sesión del usuario (`getCaller` + su RLS sobre el lead) | Resumen IA del lead para el asesor (ver [Tareas y resumen IA](#tareas-y-resumen-ia)) |
 | `lead-alerts` | pg_cron cada minuto (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Avisa por WhatsApp de los leads calificados sin respuesta humana (ver [Reparto de leads y alertas](#reparto-de-leads-y-alertas)) |
 | `metrics-alerts` | pg_cron diario 13:05 UTC = 08:05 Lima (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Resumen de métricas del día anterior (y de la semana, los lunes) a los números de alerta y, si se activa, a cada asesor bajo la meta (ver [Métricas](#métricas)) |
 | `product-autocomplete` | Panel (Productos) | sesión + `config.products` | Genera productos con OpenAI a partir de una descripción del negocio |

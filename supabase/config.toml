@@ -24,3 +24,8 @@ verify_jwt = false
 # Lo llama pg_cron una vez al día (sin JWT) con el secreto x-cron-secret.
 [functions.metrics-alerts]
 verify_jwt = false
+
+# Lo llama pg_cron cada 2 minutos (sin JWT) con x-cron-secret; el panel la llama con la sesión
+# del usuario y la función la valida con getCaller.
+[functions.lead-summary]
+verify_jwt = false

@@ -3404,3 +3404,29 @@ code { background: var(--bg); border: 1px solid var(--border); border-radius: 4p
 .followup-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .followup-fields .field-group { display: flex; flex-direction: column; gap: 6px; margin: 0; }
 .followup-fields select { width: 100%; }
+.followup-check { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.45; cursor: pointer; }
+.followup-check input { margin-top: 3px; flex-shrink: 0; }
+
+/* ── Resumen IA y tareas (ficha del chat y Agenda) ── */
+.ci-resumen { white-space: pre-wrap; font-size: 13px; line-height: 1.5; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; }
+.ci-resumen-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ci-count { display: inline-flex; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 11px; font-weight: 700; align-items: center; justify-content: center; }
+.ci-count[hidden] { display: none; }
+.ci-task-add { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.ci-task-add input { width: 100%; min-width: 0; }
+.task-list { display: flex; flex-direction: column; gap: 8px; }
+.task-item { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.task-item.is-done { opacity: .6; }
+.task-item.is-done .task-body b { text-decoration: line-through; }
+.task-check { width: 20px; height: 20px; flex-shrink: 0; margin-top: 1px; border-radius: 6px; border: 1.5px solid var(--border); background: var(--surface); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.task-item.is-done .task-check { background: var(--ok); border-color: var(--ok); }
+.task-check:hover { border-color: var(--ok); }
+.task-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.task-body small { font-size: 12px; overflow-wrap: anywhere; }
+.task-body[data-task-open] { cursor: pointer; }
+.task-due { color: var(--text-dim); }
+.task-due.is-overdue { color: var(--danger, #d1352a); font-weight: 600; }
+.task-del { flex-shrink: 0; opacity: .5; }
+.task-del:hover { opacity: 1; }
+.ag-tasks-head { border-bottom-color: var(--border); }
+.ag-task-list { padding: 12px 14px 14px; max-height: 420px; overflow-y: auto; }

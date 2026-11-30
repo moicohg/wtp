@@ -282,6 +282,10 @@
             </label>
           </div>
           <p class="muted" id="followup-hint" style="margin:0;"></p>
+          <label class="followup-check">
+            <input type="checkbox" id="followup-resumen-wa" />
+            <span><strong>Enviar el resumen de la IA al asesor por WhatsApp</strong> cuando un lead queda calificado o agenda una cita (el resumen siempre queda en la ficha del lead).</span>
+          </label>
           <div class="settings-actions">
             <span id="followup-status" class="settings-status"></span>
             <button type="button" class="btn btn-primary" id="followup-save-btn">Guardar</button>
@@ -319,6 +323,7 @@
             <div class="ag-card" id="ag-queue"></div>
           </div>
           <aside class="ag-side">
+            <div class="ag-card" id="ag-tasks"></div>
             <div class="ag-card ag-pending" id="ag-pending"></div>
             <div class="ag-card" id="ag-day"></div>
           </aside>
@@ -938,6 +943,29 @@
                 </div>
 
                 <div class="ci-sections">
+                  <details class="ci-section" open>
+                    <summary><span class="ci-drag">⠿</span> Resumen IA <span class="ci-chevron">▾</span></summary>
+                    <div class="ci-section-body">
+                      <div id="ci-resumen" class="ci-resumen muted">Sin resumen todavía.</div>
+                      <div class="ci-resumen-foot">
+                        <small id="ci-resumen-at" class="muted"></small>
+                        <button type="button" class="ci-add-btn" id="ci-resumen-btn">↻ Actualizar</button>
+                      </div>
+                    </div>
+                  </details>
+
+                  <details class="ci-section" open>
+                    <summary><span class="ci-drag">⠿</span> Tareas <span id="ci-tasks-count" class="ci-count" hidden></span> <span class="ci-chevron">▾</span></summary>
+                    <div class="ci-section-body">
+                      <div id="ci-tasks-list" class="task-list"></div>
+                      <div class="ci-task-add">
+                        <input type="text" id="ci-task-title" maxlength="200" placeholder="Nueva tarea (ej. Llamar para confirmar visita)" />
+                        <input type="datetime-local" id="ci-task-due" />
+                        <button type="button" class="ci-add-btn" id="ci-task-add-btn">＋ Agregar</button>
+                      </div>
+                    </div>
+                  </details>
+
                   <details class="ci-section" open>
                     <summary><span class="ci-drag">⠿</span> Asignación <span class="ci-chevron">▾</span></summary>
                     <div class="ci-section-body">
