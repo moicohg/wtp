@@ -17,7 +17,9 @@ Deno.serve(async (req) => {
     const secret = Deno.env.get('CRON_SECRET');
     const internal = Boolean(secret) && req.headers.get('x-cron-secret') === secret;
     const caller = internal ? { isAdmin: true, isSuperAdmin: true, organizationId: '' } : await getCaller(req);
-    if (!caller.isAdmin && !caller.isSuperAdmin) throw new HttpError(403, 'Solo el administrador puede usar el laboratorio de IA');
+    if (!caller.isAdmin && !caller.isSuperAdmin && !('can' in caller && caller.can('config.ai_settings'))) {
+      throw new HttpError(403, 'Necesitas el permiso "Configurar IA" para usar el laboratorio');
+    }
 
     const body = await req.json().catch(() => ({}));
     const vendorId = typeof body.vendor_id === 'string' ? body.vendor_id : '';
@@ -37,6 +39,10 @@ Deno.serve(async (req) => {
       ...(body.prospect && typeof body.prospect === 'object' ? body.prospect : {}),
       memoria: (body.memoria && typeof body.memoria === 'object' ? body.memoria : {}) as Memoria,
     };
+
+    // Prompt alternativo para comparar versiones: solo en esta prueba, no se guarda en el canal.
+    const override = typeof body.prompt_override === 'string' ? body.prompt_override.trim().slice(0, 60000) : '';
+    if (override) vendor.system_prompt = override;
 
     const result = await runAgentTurn({ vendor, prospect, recent: history, userText: message, defaultPrompt: FALLBACK_PROMPT });
     await logRun(admin, {

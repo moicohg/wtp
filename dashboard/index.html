@@ -66,6 +66,9 @@
         <button class="sidenav-item" data-section="metricas" data-perm="metrics.view" type="button">
           <span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 16v-3"/><path d="M12 16V8"/><path d="M17 16v-6"/></svg></span>Métricas
         </button>
+        <button class="sidenav-item" data-section="centro-ia" data-perm="config.ai_settings" type="button">
+          <span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></span>Centro IA
+        </button>
         <button class="sidenav-item" data-section="integraciones" data-perm="config.manage_channels" type="button">
           <span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg></span>Integraciones
         </button>
@@ -712,6 +715,59 @@
       </section>
 
       <!-- ═══ Vista: Empresas (solo super-admin) ══════════════════════════ -->
+      <!-- ═══ Vista: Centro IA (laboratorio, auditoría, prompts, scoring) ═══ -->
+      <section id="view-centro-ia" class="view" hidden>
+        <div class="page-heading-row">
+          <div>
+            <h3>Centro IA</h3>
+            <p class="muted">Prueba, supervisa y ajusta a tu asesora virtual.</p>
+          </div>
+        </div>
+        <div class="cia-tabs" role="tablist">
+          <button type="button" class="cia-tab is-active" data-cia-tab="lab">🧪 Laboratorio</button>
+        </div>
+
+        <div class="cia-panel" data-cia-panel="lab">
+          <div class="cia-lab">
+            <div class="cia-lab-main ag-card">
+              <div class="cia-lab-toolbar">
+                <select id="cia-lab-vendor" aria-label="Canal"></select>
+                <button type="button" class="btn btn-ghost" id="cia-lab-reset">↺ Reiniciar</button>
+              </div>
+              <details class="cia-lab-override">
+                <summary>Probar con otro prompt <span class="muted">(opcional, no cambia el del canal)</span></summary>
+                <textarea id="cia-lab-prompt" rows="6" placeholder="Pega aquí una versión del prompt comercial para compararla. Vacío = se usa el prompt actual del canal."></textarea>
+              </details>
+              <div id="cia-lab-thread" class="cia-lab-thread">
+                <p class="muted cia-lab-empty">Escribe como si fueras un cliente. Nada se envía por WhatsApp ni se guarda en tus leads.</p>
+              </div>
+              <form id="cia-lab-form" class="cia-lab-form">
+                <input type="text" id="cia-lab-input" maxlength="1000" placeholder="Mensaje del cliente de prueba…" autocomplete="off" />
+                <button type="submit" class="btn btn-primary">Enviar</button>
+              </form>
+            </div>
+            <aside class="cia-lab-side">
+              <div class="ag-card cia-box">
+                <h4>Último turno</h4>
+                <div id="cia-lab-flags" class="cia-flags"><span class="muted">Sin turnos todavía.</span></div>
+              </div>
+              <div class="ag-card cia-box">
+                <h4>Memoria de la conversación</h4>
+                <pre id="cia-lab-memoria" class="cia-pre">{}</pre>
+              </div>
+              <div class="ag-card cia-box">
+                <h4>Datos del lead que captó</h4>
+                <pre id="cia-lab-datos" class="cia-pre">{}</pre>
+              </div>
+              <details class="ag-card cia-box">
+                <summary><b>Contexto que vio la IA</b> <span class="muted">(capa técnica y ficha)</span></summary>
+                <pre id="cia-lab-context" class="cia-pre cia-pre-tall"></pre>
+              </details>
+            </aside>
+          </div>
+        </div>
+      </section>
+
       <section id="view-integraciones" class="view" hidden>
         <div class="ag-head">
           <div>

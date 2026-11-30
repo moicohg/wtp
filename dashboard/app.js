@@ -531,6 +531,7 @@ const automationActivateBtn = document.getElementById('automation-activate-btn')
 
 const viewDisponibilidad = document.getElementById('view-disponibilidad');
 const viewIntegraciones = document.getElementById('view-integraciones');
+const viewCentroIa = document.getElementById('view-centro-ia');
 const integGhlUrl = document.getElementById('integ-ghl-url');
 const integGhlCopy = document.getElementById('integ-ghl-copy');
 const viewConfiguracion = document.getElementById('view-configuracion');
@@ -919,6 +920,7 @@ const SECTION_PERMS = {
   'catalogo-ia': ['config.products'],
   automatizacion: ['messaging.manage_automations'],
   metricas: ['metrics.view'],
+  'centro-ia': ['config.ai_settings'],
   integraciones: ['config.manage_channels'],
   configuracion: ['users.manage_users', 'users.manage_roles'],
 };
@@ -958,6 +960,7 @@ async function setSection(section) {
   const isDisponibilidad = section === 'disponibilidad';
   const isMetricas = section === 'metricas';
   const isIntegraciones = section === 'integraciones';
+  const isCentroIa = section === 'centro-ia';
   const isConfiguracion = section === 'configuracion';
   const isEmpresas = section === 'empresas';
   const isPlaceholder =
@@ -973,6 +976,7 @@ async function setSection(section) {
     !isDisponibilidad &&
     !isMetricas &&
     !isIntegraciones &&
+    !isCentroIa &&
     !isConfiguracion &&
     !isEmpresas;
 
@@ -988,6 +992,7 @@ async function setSection(section) {
   viewDisponibilidad.hidden = !isDisponibilidad;
   viewMetricas.hidden = !isMetricas;
   viewIntegraciones.hidden = !isIntegraciones;
+  viewCentroIa.hidden = !isCentroIa;
   viewConfiguracion.hidden = !isConfiguracion;
   viewEmpresas.hidden = !isEmpresas;
   viewPlaceholder.hidden = !isPlaceholder;
@@ -1022,6 +1027,9 @@ async function setSection(section) {
   } else if (isMetricas) {
     topbarTitle.textContent = 'Métricas';
     await loadMetricas();
+  } else if (isCentroIa) {
+    topbarTitle.textContent = 'Centro IA';
+    openCentroIa();
   } else if (isIntegraciones) {
     topbarTitle.textContent = 'Integraciones';
     integGhlUrl.value = location.origin + '/';
@@ -1072,7 +1080,7 @@ document.querySelector('.sidebar-footer').addEventListener('click', () => docume
 // (y el lockdown revoca su lectura). ai_key_set dice si hay clave.
 const VENDOR_COLUMNS =
   'id, name, phone_number, channel_type, evolution_instance_id, meta_phone_number_id, meta_waba_id, meta_verified, evolution_connected, evolution_disconnected_at, ai_last_ok_at, ai_error_kind, ai_error_detail, ai_error_at, ' +
-  'ai_provider, ai_model, ai_key_set, ia_enabled, system_prompt, assigned_agent_id, keywords, organization_id, created_at, updated_at';
+  'ai_provider, ai_model, ai_key_set, ia_enabled, agente_v2, system_prompt, assigned_agent_id, keywords, organization_id, created_at, updated_at';
 
 async function loadVendors() {
   const { data, error } = await supabase.from('vendors').select(VENDOR_COLUMNS).order('created_at', { ascending: true });
@@ -8946,3 +8954,113 @@ viewMetricas.addEventListener('click', async (ev) => {
   if (data.session) await bootstrapSession(data.session);
   else showScreen('login');
 })();
+
+
+// ── Centro IA ────────────────────────────────────────────────────────────────
+// Pestañas: Laboratorio (ai-lab). Las demás se agregan en sus propias secciones de código.
+
+const ciaState = { tab: 'lab', history: [], memoria: {}, lead: {}, busy: false };
+const ciaTabLoaders = {};
+
+function setCiaTab(tab) {
+  ciaState.tab = tab;
+  document.querySelectorAll('[data-cia-tab]').forEach((b) => b.classList.toggle('is-active', b.dataset.ciaTab === tab));
+  document.querySelectorAll('[data-cia-panel]').forEach((p) => (p.hidden = p.dataset.ciaPanel !== tab));
+  ciaTabLoaders[tab]?.();
+}
+document.querySelector('.cia-tabs')?.addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-cia-tab]');
+  if (b) setCiaTab(b.dataset.ciaTab);
+});
+
+function openCentroIa() {
+  setCiaTab(ciaState.tab);
+}
+
+// ── Laboratorio ──
+const ciaLabVendor = document.getElementById('cia-lab-vendor');
+const ciaLabThread = document.getElementById('cia-lab-thread');
+const ciaLabInput = document.getElementById('cia-lab-input');
+const ciaLabFlags = document.getElementById('cia-lab-flags');
+
+ciaTabLoaders.lab = () => {
+  const withAi = state.vendors.filter((v) => v.ai_key_set);
+  const cur = ciaLabVendor.value;
+  ciaLabVendor.innerHTML = withAi.length
+    ? withAi.map((v) => `<option value="${v.id}">${escapeHtml(v.name)}${v.agente_v2 ? ' · IA mejorada' : ''}</option>`).join('')
+    : '<option value="">Ningún canal tiene IA configurada</option>';
+  if (cur && withAi.some((v) => v.id === cur)) ciaLabVendor.value = cur;
+};
+
+function ciaLabReset() {
+  ciaState.history = [];
+  ciaState.memoria = {};
+  ciaState.lead = {};
+  ciaLabThread.innerHTML = '<p class="muted cia-lab-empty">Escribe como si fueras un cliente. Nada se envía por WhatsApp ni se guarda en tus leads.</p>';
+  ciaLabFlags.innerHTML = '<span class="muted">Sin turnos todavía.</span>';
+  document.getElementById('cia-lab-memoria').textContent = '{}';
+  document.getElementById('cia-lab-datos').textContent = '{}';
+  document.getElementById('cia-lab-context').textContent = '';
+}
+document.getElementById('cia-lab-reset')?.addEventListener('click', ciaLabReset);
+ciaLabVendor?.addEventListener('change', ciaLabReset);
+
+function ciaLabBubble(role, text, extra = '') {
+  ciaLabThread.querySelector('.cia-lab-empty')?.remove();
+  ciaLabThread.insertAdjacentHTML(
+    'beforeend',
+    `<div class="cia-msg cia-msg-${role}${extra}"><div class="cia-msg-body">${escapeHtml(text).replace(/\n/g, '<br>')}</div></div>`
+  );
+  ciaLabThread.scrollTop = ciaLabThread.scrollHeight;
+}
+
+document.getElementById('cia-lab-form')?.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const text = ciaLabInput.value.trim();
+  if (!text || ciaState.busy || !ciaLabVendor.value) return;
+  ciaState.busy = true;
+  ciaLabInput.value = '';
+  ciaLabBubble('user', text);
+  ciaLabBubble('ai', 'Escribiendo…', ' is-typing');
+  try {
+    const res = await fetch(`${FUNCTIONS_URL}/ai-lab`, {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({
+        vendor_id: ciaLabVendor.value,
+        history: ciaState.history,
+        message: text,
+        memoria: ciaState.memoria,
+        prospect: ciaState.lead,
+        prompt_override: document.getElementById('cia-lab-prompt').value.trim() || undefined,
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    ciaLabThread.querySelector('.is-typing')?.remove();
+    if (!res.ok) throw new Error(d.error || `Error ${res.status}`);
+    ciaLabBubble('ai', d.blocked ? `(No se envió: la IA iba a repetirse) ${d.reply}` : d.reply, d.blocked ? ' is-blocked' : '');
+    ciaState.history.push({ role: 'user', content: text });
+    if (!d.blocked) ciaState.history.push({ role: 'assistant', content: d.reply });
+    ciaState.memoria = d.memoria ?? {};
+    // Igual que en el bot real: los datos nuevos se suman a la ficha y un vacío no borra.
+    for (const [k, v] of Object.entries(d.extracted ?? {})) if (v !== null && v !== '' && v !== undefined) ciaState.lead[k] = v;
+    const flag = (ok, label) => `<span class="cia-flag ${ok ? 'is-ok' : 'is-bad'}">${label}</span>`;
+    ciaLabFlags.innerHTML = [
+      flag(!d.loop_detected, d.loop_detected ? `🔁 Bucle detectado (${d.attempts} intentos)` : 'Sin bucle'),
+      d.blocked ? flag(false, '⛔ Bloqueado: iría a una persona') : '',
+      d.handoff ? flag(false, `🙋 Deriva: ${escapeHtml(d.handoff.motivo)}`) : '',
+      `<span class="cia-flag">Modo: ${escapeHtml(d.memoria?.modo ?? 'normal')}</span>`,
+      `<span class="cia-flag">${d.usage?.in ?? 0} → ${d.usage?.out ?? 0} tokens</span>`,
+      `<span class="cia-flag">${((d.latency_ms ?? 0) / 1000).toFixed(1)} s</span>`,
+    ].join('');
+    document.getElementById('cia-lab-memoria').textContent = JSON.stringify(ciaState.memoria, null, 2);
+    document.getElementById('cia-lab-datos').textContent = JSON.stringify(ciaState.lead, null, 2);
+    document.getElementById('cia-lab-context').textContent = d.context ?? '';
+  } catch (e) {
+    ciaLabThread.querySelector('.is-typing')?.remove();
+    ciaLabBubble('ai', `Error: ${e.message}`, ' is-blocked');
+  } finally {
+    ciaState.busy = false;
+    ciaLabInput.focus();
+  }
+});
