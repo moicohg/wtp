@@ -9257,3 +9257,100 @@ ciaPromptList?.addEventListener('click', async (ev) => {
     }
   }
 });
+
+
+// ── Lead scoring (followup_settings.scoring_*; señales en prospects.score_senales) ──
+const SCORE_SIGNALS = [
+  ['precio', 'Consulta de precios', '“¿cuánto cuesta?”'],
+  ['cotizacion', 'Pide cotización', '“mándame una cotización”'],
+  ['financiamiento', 'Financiamiento o inicial', '“¿tienen cuotas?”, “¿cuánto es la inicial?”'],
+  ['documentacion', 'Documentación', '“¿tiene título?”, “¿está en SUNARP?”'],
+  ['disponibilidad', 'Disponibilidad de lotes', '“¿qué lotes quedan?”'],
+  ['visita', 'Quiere visitar', '“quiero ir a ver el terreno”'],
+  ['fecha', 'Propone día u hora', '“el domingo”, “a las 10am”'],
+  ['separacion', 'Quiere separar', '“quiero separar un lote”'],
+  ['humano', 'Pide hablar con alguien', '“¿me pueden llamar?”'],
+  ['cita', 'Se registró una cita', 'cita creada en la Agenda'],
+  ['ficha', 'Abrió una ficha enviada', 'link con seguimiento'],
+];
+const SCORE_DEFAULTS = { precio: 10, cotizacion: 15, financiamiento: 10, documentacion: 10, disponibilidad: 10, visita: 20, fecha: 15, separacion: 30, humano: 10, cita: 20, ficha: 10 };
+const ciaScoreStatus = document.getElementById('cia-score-status');
+
+async function loadCiaScoring() {
+  const [{ data: cfg }, { data: leads }] = await Promise.all([
+    supabase.from('followup_settings').select('scoring_enabled, scoring_pesos, scoring_umbrales').maybeSingle(),
+    supabase.from('prospects').select('score_senales').limit(5000),
+  ]);
+  const pesos = { ...SCORE_DEFAULTS, ...(cfg?.scoring_pesos ?? {}) };
+  const umb = { tibio: 25, caliente: 50, prioritario: 80, ...(cfg?.scoring_umbrales ?? {}) };
+  const counts = {};
+  for (const l of leads ?? []) for (const s of l.score_senales ?? []) counts[s] = (counts[s] ?? 0) + 1;
+  document.getElementById('cia-score-toggle').checked = Boolean(cfg?.scoring_enabled);
+  document.getElementById('cia-score-weights').innerHTML = SCORE_SIGNALS.map(
+    ([k, label, ex]) => `<label class="cia-score-item">
+      <span><b>${label}</b><small class="muted">${ex} · ${counts[k] ?? 0} leads</small></span>
+      <input type="number" min="0" max="100" data-score-key="${k}" value="${Number(pesos[k]) || 0}" /> <span class="muted">pts</span>
+    </label>`
+  ).join('');
+  document.getElementById('cia-score-tibio').value = umb.tibio;
+  document.getElementById('cia-score-caliente').value = umb.caliente;
+  document.getElementById('cia-score-prioritario').value = umb.prioritario;
+  setScorePill();
+  ciaScoreStatus.textContent = '';
+  ciaScoreStatus.className = 'settings-status';
+  document.getElementById('cia-score-apply').hidden = !state.me.isAdmin;
+}
+function setScorePill() {
+  const on = document.getElementById('cia-score-toggle').checked;
+  const pill = document.getElementById('cia-score-pill');
+  pill.textContent = on ? 'Activo' : 'Inactivo';
+  pill.classList.toggle('is-on', on);
+}
+ciaTabLoaders.scoring = loadCiaScoring;
+document.getElementById('cia-score-toggle')?.addEventListener('change', setScorePill);
+
+async function saveCiaScoring() {
+  const num = (id) => Math.max(1, Math.min(100, Number(document.getElementById(id).value) || 0));
+  const umb = { tibio: num('cia-score-tibio'), caliente: num('cia-score-caliente'), prioritario: num('cia-score-prioritario') };
+  if (!(umb.tibio < umb.caliente && umb.caliente <= umb.prioritario)) {
+    ciaScoreStatus.textContent = 'Los umbrales deben ir de menor a mayor: Tibio < Caliente ≤ Prioritario.';
+    ciaScoreStatus.className = 'settings-status err';
+    return false;
+  }
+  const pesos = {};
+  document.querySelectorAll('[data-score-key]').forEach((i) => (pesos[i.dataset.scoreKey] = Math.max(0, Math.min(100, Number(i.value) || 0))));
+  ciaScoreStatus.textContent = 'Guardando…';
+  ciaScoreStatus.className = 'settings-status';
+  const { error } = await supabase.from('followup_settings').upsert(
+    { organization_id: state.me.organization.id, scoring_enabled: document.getElementById('cia-score-toggle').checked, scoring_pesos: pesos, scoring_umbrales: umb },
+    { onConflict: 'organization_id' }
+  );
+  if (error) {
+    ciaScoreStatus.textContent = `Error: ${error.message}`;
+    ciaScoreStatus.className = 'settings-status err';
+    return false;
+  }
+  ciaScoreStatus.textContent = 'Guardado ✓ Aplica a los mensajes nuevos.';
+  ciaScoreStatus.className = 'settings-status ok';
+  return true;
+}
+document.getElementById('cia-score-save')?.addEventListener('click', saveCiaScoring);
+document.getElementById('cia-score-apply')?.addEventListener('click', async () => {
+  if (!document.getElementById('cia-score-toggle').checked) {
+    ciaScoreStatus.textContent = 'Activa el scoring antes de aplicarlo.';
+    ciaScoreStatus.className = 'settings-status err';
+    return;
+  }
+  if (!(await confirmDialog('¿Recalcular todos los leads con esta configuración? Las etiquetas solo suben; no se crean tareas ni resúmenes por este recálculo.'))) return;
+  if (!(await saveCiaScoring())) return;
+  ciaScoreStatus.textContent = 'Recalculando…';
+  const { data, error } = await supabase.rpc('recompute_lead_scores');
+  if (error) {
+    ciaScoreStatus.textContent = `Error: ${error.message}`;
+    ciaScoreStatus.className = 'settings-status err';
+    return;
+  }
+  const d = data ?? {};
+  ciaScoreStatus.textContent = `Listo ✓ Calificados: ${d.CALIFICADO ?? 0} · Tibios: ${d.TIBIO ?? 0} · Fríos: ${d.FRIO ?? 0}`;
+  ciaScoreStatus.className = 'settings-status ok';
+});

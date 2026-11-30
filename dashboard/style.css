@@ -3516,3 +3516,9 @@ code { background: var(--bg); border: 1px solid var(--border); border-radius: 4p
 .cia-version-note { margin: 6px 0 0; font-size: 12.5px; color: var(--text-dim); }
 .cia-version-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .cia-version-actions .btn { padding: 6px 12px; font-size: 12.5px; }
+.cia-score-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.cia-score-item { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); font-size: 13px; }
+.cia-score-item > span:first-child { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cia-score-item small { font-size: 11.5px; }
+.cia-score-item input { width: 64px; text-align: right; }
+.cia-score-thresholds .field-group { display: flex; flex-direction: column; gap: 6px; margin: 0; }
