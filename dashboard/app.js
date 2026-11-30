@@ -9161,3 +9161,99 @@ async function loadCiaAudit() {
 ciaTabLoaders.auditoria = loadCiaAudit;
 ['cia-audit-period', 'cia-audit-vendor', 'cia-audit-filter'].forEach((id) => document.getElementById(id)?.addEventListener('change', loadCiaAudit));
 document.getElementById('cia-audit-refresh')?.addEventListener('click', loadCiaAudit);
+
+
+// ── Versiones del prompt (prompt_versions) ──
+const ciaPromptVendor = document.getElementById('cia-prompt-vendor');
+const ciaPromptList = document.getElementById('cia-prompt-list');
+let ciaPromptVersions = [];
+
+async function loadCiaPrompts() {
+  const cur = ciaPromptVendor.value;
+  ciaPromptVendor.innerHTML = state.vendors.map((v) => `<option value="${v.id}">${escapeHtml(v.name)}</option>`).join('');
+  if (cur && state.vendors.some((v) => v.id === cur)) ciaPromptVendor.value = cur;
+  if (!ciaPromptVendor.value) {
+    ciaPromptList.innerHTML = '<p class="muted">No hay canales.</p>';
+    return;
+  }
+  ciaPromptList.innerHTML = '<p class="muted">Cargando…</p>';
+  const { data, error } = await supabase
+    .from('prompt_versions')
+    .select('id, version, content, note, created_by_name, created_at')
+    .eq('vendor_id', ciaPromptVendor.value)
+    .order('version', { ascending: false })
+    .limit(50);
+  if (error) {
+    ciaPromptList.innerHTML = `<p class="muted">No se pudo cargar: ${escapeHtml(error.message)}</p>`;
+    return;
+  }
+  ciaPromptVersions = data ?? [];
+  const canEdit = can('config.ai_settings');
+  ciaPromptList.innerHTML = ciaPromptVersions.length
+    ? ciaPromptVersions
+        .map((v, i) => {
+          const prev = ciaPromptVersions[i + 1];
+          const len = (v.content ?? '').length;
+          const diff = prev ? len - (prev.content ?? '').length : null;
+          return `<div class="ag-card cia-version${i === 0 ? ' is-active' : ''}" data-version="${v.id}">
+            <div class="cia-version-head">
+              <b>Versión ${v.version}</b>${i === 0 ? ' <span class="cia-flag is-ok">Activa</span>' : ''}
+              <span class="muted">${new Date(v.created_at).toLocaleString('es-PE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}${v.created_by_name ? ` · ${escapeHtml(v.created_by_name)}` : ''}</span>
+              <span class="muted">${len.toLocaleString('es-PE')} caracteres${diff === null ? '' : ` (${diff >= 0 ? '+' : ''}${diff.toLocaleString('es-PE')})`}</span>
+            </div>
+            ${v.note ? `<p class="cia-version-note">${escapeHtml(v.note)}</p>` : ''}
+            <div class="cia-version-actions">
+              <button type="button" class="btn btn-ghost" data-prompt-act="view">Ver texto</button>
+              <button type="button" class="btn btn-ghost" data-prompt-act="lab">Probar en el laboratorio</button>
+              ${i > 0 && canEdit ? '<button type="button" class="btn btn-ghost" data-prompt-act="restore">Restaurar esta versión</button>' : ''}
+            </div>
+            <pre class="cia-pre cia-pre-tall" hidden>${escapeHtml(v.content ?? '(vacío: usa el prompt por defecto)')}</pre>
+          </div>`;
+        })
+        .join('')
+    : '<p class="muted">Este canal todavía no tiene versiones guardadas.</p>';
+}
+ciaTabLoaders.prompts = loadCiaPrompts;
+ciaPromptVendor?.addEventListener('change', loadCiaPrompts);
+
+ciaPromptList?.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-prompt-act]');
+  const card = ev.target.closest('[data-version]');
+  if (!btn || !card) return;
+  const v = ciaPromptVersions.find((x) => x.id === card.dataset.version);
+  if (!v) return;
+  const act = btn.dataset.promptAct;
+  if (act === 'view') {
+    const pre = card.querySelector('pre');
+    pre.hidden = !pre.hidden;
+    btn.textContent = pre.hidden ? 'Ver texto' : 'Ocultar texto';
+  } else if (act === 'lab') {
+    document.getElementById('cia-prompt-vendor').value = ciaPromptVendor.value;
+    setCiaTab('lab');
+    ciaLabVendor.value = ciaPromptVendor.value;
+    ciaLabReset();
+    const ta = document.getElementById('cia-lab-prompt');
+    ta.value = v.content ?? '';
+    ta.closest('details').open = true;
+    notify(`Versión ${v.version} cargada en el laboratorio. Escribe un mensaje para probarla.`);
+  } else if (act === 'restore') {
+    if (!(await confirmDialog(`¿Restaurar la versión ${v.version}? El bot de este canal empezará a usarla en el próximo mensaje.`))) return;
+    btn.disabled = true;
+    try {
+      const resp = await fetch(`${FUNCTIONS_URL}/update-vendor-ai`, {
+        method: 'POST',
+        headers: await authHeaders(),
+        body: JSON.stringify({ vendor_id: ciaPromptVendor.value, system_prompt: v.content ?? '', prompt_note: `Restaurada desde la versión ${v.version}` }),
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (!resp.ok || d.error) throw new Error(d.error || `HTTP ${resp.status}`);
+      const vendor = state.vendors.find((x) => x.id === ciaPromptVendor.value);
+      if (vendor) vendor.system_prompt = v.content;
+      notify(`Versión ${v.version} restaurada ✓`);
+      await loadCiaPrompts();
+    } catch (e) {
+      notify(`No se pudo restaurar: ${e.message}`);
+      btn.disabled = false;
+    }
+  }
+});

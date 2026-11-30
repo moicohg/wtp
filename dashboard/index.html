@@ -726,6 +726,7 @@
         <div class="cia-tabs" role="tablist">
           <button type="button" class="cia-tab is-active" data-cia-tab="lab">🧪 Laboratorio</button>
           <button type="button" class="cia-tab" data-cia-tab="auditoria">📊 Auditoría</button>
+          <button type="button" class="cia-tab" data-cia-tab="prompts">📝 Prompts</button>
         </div>
 
         <div class="cia-panel" data-cia-panel="lab">
@@ -796,6 +797,14 @@
             <h4>Últimas llamadas</h4>
             <div id="cia-audit-runs" class="cia-table-wrap"></div>
           </div>
+        </div>
+
+        <div class="cia-panel" data-cia-panel="prompts" hidden>
+          <div class="cia-audit-filters">
+            <select id="cia-prompt-vendor" aria-label="Canal"></select>
+          </div>
+          <p class="muted cia-note">Cada vez que se guarda el prompt de un canal queda una versión. La última es la activa. Restaurar una versión anterior la vuelve a poner en el canal (y queda registrada como versión nueva). El prompt se edita en Canales › configuración del canal.</p>
+          <div id="cia-prompt-list" class="cia-prompt-list"></div>
         </div>
       </section>
 

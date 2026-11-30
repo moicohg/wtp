@@ -82,6 +82,7 @@ Deno.serve(async (req: Request) => {
       ai_api_key?: string;
       ai_model?: string;
       system_prompt?: string;
+      prompt_note?: string;
     };
     try {
       body = await req.json();
@@ -140,6 +141,28 @@ Deno.serve(async (req: Request) => {
       throw new HttpError(500, error.message);
     }
     if (!data?.length) throw new HttpError(404, 'Canal no encontrado en tu empresa');
+
+    // El trigger vendor_prompt_version guardó la versión nueva; aquí se completa quién y por qué
+    // (con service_role el trigger no conoce al usuario).
+    if (system_prompt !== undefined) {
+      const { data: last } = await supabase
+        .from('prompt_versions')
+        .select('id')
+        .eq('vendor_id', vendor_id)
+        .order('version', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (last) {
+        await supabase
+          .from('prompt_versions')
+          .update({
+            created_by: caller.userId,
+            created_by_name: caller.profile.full_name || caller.email || null,
+            note: typeof body.prompt_note === 'string' && body.prompt_note.trim() ? body.prompt_note.trim().slice(0, 200) : null,
+          })
+          .eq('id', last.id);
+      }
+    }
 
     return json({ success: true });
   } catch (err) {
