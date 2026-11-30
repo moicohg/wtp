@@ -725,6 +725,7 @@
         </div>
         <div class="cia-tabs" role="tablist">
           <button type="button" class="cia-tab is-active" data-cia-tab="lab">🧪 Laboratorio</button>
+          <button type="button" class="cia-tab" data-cia-tab="auditoria">📊 Auditoría</button>
         </div>
 
         <div class="cia-panel" data-cia-panel="lab">
@@ -764,6 +765,36 @@
                 <pre id="cia-lab-context" class="cia-pre cia-pre-tall"></pre>
               </details>
             </aside>
+          </div>
+        </div>
+
+        <div class="cia-panel" data-cia-panel="auditoria" hidden>
+          <div class="cia-audit-filters">
+            <select id="cia-audit-period" aria-label="Período">
+              <option value="1">Últimas 24 h</option>
+              <option value="7" selected>Últimos 7 días</option>
+              <option value="30">Últimos 30 días</option>
+              <option value="90">Últimos 90 días</option>
+            </select>
+            <select id="cia-audit-vendor" aria-label="Canal"></select>
+            <select id="cia-audit-filter" aria-label="Filtro">
+              <option value="">Todas las llamadas</option>
+              <option value="error">Solo con error</option>
+              <option value="loop">Solo con bucle</option>
+              <option value="blocked">Solo bloqueadas</option>
+              <option value="lab">Solo laboratorio</option>
+            </select>
+            <button type="button" class="btn btn-ghost" id="cia-audit-refresh">⟳</button>
+          </div>
+          <p class="muted cia-note">Registra cada respuesta de la IA en los canales con la IA mejorada y en el laboratorio. El costo es un estimado con la tarifa pública del modelo; el real lo ves en tu cuenta del proveedor. Se guardan 90 días.</p>
+          <div id="cia-audit-kpis" class="cia-kpis"></div>
+          <div class="ag-card cia-box">
+            <h4>Por canal</h4>
+            <div id="cia-audit-vendors"></div>
+          </div>
+          <div class="ag-card cia-box">
+            <h4>Últimas llamadas</h4>
+            <div id="cia-audit-runs" class="cia-table-wrap"></div>
           </div>
         </div>
       </section>

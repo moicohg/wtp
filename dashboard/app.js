@@ -9064,3 +9064,100 @@ document.getElementById('cia-lab-form')?.addEventListener('submit', async (ev) =
     ciaLabInput.focus();
   }
 });
+
+
+// ── Auditoría (ai_runs; solo administradores por RLS) ──
+// Tarifa pública aproximada en US$ por millón de tokens [entrada, salida]. Sin tarifa = no se estima.
+const AI_PRICES = [
+  [/gpt-4o-mini/i, 0.15, 0.6], [/gpt-4o/i, 2.5, 10], [/gpt-4\.1-nano/i, 0.1, 0.4], [/gpt-4\.1-mini/i, 0.4, 1.6], [/gpt-4\.1/i, 2, 8],
+  [/haiku/i, 0.8, 4], [/sonnet/i, 3, 15], [/opus/i, 15, 75], [/gemini.*flash/i, 0.1, 0.4], [/gemini.*pro/i, 1.25, 5],
+];
+function aiRunCost(r) {
+  const price = AI_PRICES.find(([re]) => re.test(r.model ?? ''));
+  if (!price) return null;
+  return ((r.tokens_in ?? 0) * price[1] + (r.tokens_out ?? 0) * price[2]) / 1e6;
+}
+const fmtUsd = (n) => (n === null ? '—' : n < 0.01 && n > 0 ? '< US$0.01' : `US$${n.toFixed(2)}`);
+
+async function loadCiaAudit() {
+  const kpisEl = document.getElementById('cia-audit-kpis');
+  const vendorSel = document.getElementById('cia-audit-vendor');
+  if (!vendorSel.options.length) {
+    vendorSel.innerHTML = '<option value="">Todos los canales</option>' + state.vendors.map((v) => `<option value="${v.id}">${escapeHtml(v.name)}</option>`).join('');
+  }
+  if (!state.me.isAdmin) {
+    kpisEl.innerHTML = '<p class="muted">Solo el administrador de la empresa puede ver la auditoría.</p>';
+    return;
+  }
+  kpisEl.innerHTML = '<p class="muted">Cargando…</p>';
+  const days = Number(document.getElementById('cia-audit-period').value) || 7;
+  const filter = document.getElementById('cia-audit-filter').value;
+  let q = supabase
+    .from('ai_runs')
+    .select('*')
+    .gte('created_at', new Date(Date.now() - days * 86400000).toISOString())
+    .order('created_at', { ascending: false })
+    .limit(3000);
+  if (vendorSel.value) q = q.eq('vendor_id', vendorSel.value);
+  if (filter === 'error') q = q.not('error', 'is', null);
+  if (filter === 'loop') q = q.eq('loop_detected', true);
+  if (filter === 'blocked') q = q.eq('blocked', true);
+  if (filter === 'lab') q = q.eq('source', 'lab');
+  const { data, error } = await q;
+  if (error) {
+    kpisEl.innerHTML = `<p class="muted">No se pudo cargar: ${escapeHtml(error.message)}</p>`;
+    return;
+  }
+  const runs = data ?? [];
+  const ok = runs.filter((r) => !r.error);
+  const sum = (arr, f) => arr.reduce((a, r) => a + (f(r) ?? 0), 0);
+  const cost = sum(runs, aiRunCost);
+  const leads = new Set(runs.filter((r) => r.prospect_id).map((r) => r.prospect_id));
+  const avgLat = ok.length ? sum(ok, (r) => r.latency_ms) / ok.length / 1000 : 0;
+  const kpi = (v, l, cls = '') => `<div class="cia-kpi ${cls}"><b>${v}</b><span>${l}</span></div>`;
+  kpisEl.innerHTML = [
+    kpi(runs.length.toLocaleString('es-PE'), 'respuestas de la IA'),
+    kpi(leads.size.toLocaleString('es-PE'), 'leads atendidos'),
+    kpi(fmtUsd(cost), 'costo estimado'),
+    kpi(leads.size ? fmtUsd(cost / leads.size) : '—', 'costo por lead'),
+    kpi(`${(sum(runs, (r) => r.tokens_in) / 1000).toFixed(0)}k / ${(sum(runs, (r) => r.tokens_out) / 1000).toFixed(0)}k`, 'tokens entrada / salida'),
+    kpi(`${avgLat.toFixed(1)} s`, 'tiempo medio de respuesta'),
+    kpi(runs.filter((r) => r.loop_detected).length, 'bucles detectados', runs.some((r) => r.loop_detected) ? 'is-warn' : ''),
+    kpi(runs.filter((r) => r.blocked).length, 'bloqueadas (a una persona)', runs.some((r) => r.blocked) ? 'is-warn' : ''),
+    kpi(runs.filter((r) => r.error).length, 'errores', runs.some((r) => r.error) ? 'is-bad' : ''),
+  ].join('');
+
+  // Por canal
+  const vname = (id) => state.vendors.find((v) => v.id === id)?.name ?? 'Canal eliminado';
+  const byVendor = new Map();
+  for (const r of runs) {
+    const k = r.source === 'lab' ? `lab:${r.vendor_id}` : r.vendor_id;
+    if (!byVendor.has(k)) byVendor.set(k, []);
+    byVendor.get(k).push(r);
+  }
+  document.getElementById('cia-audit-vendors').innerHTML = byVendor.size
+    ? `<table class="cia-table"><thead><tr><th>Canal</th><th>Respuestas</th><th>Leads</th><th>Costo est.</th><th>Bucles</th><th>Errores</th></tr></thead><tbody>${[...byVendor.entries()]
+        .map(([k, list]) => `<tr><td>${escapeHtml(vname(list[0].vendor_id))}${k.startsWith('lab:') ? ' <span class="muted">(laboratorio)</span>' : ''}</td><td>${list.length}</td><td>${new Set(list.map((r) => r.prospect_id).filter(Boolean)).size}</td><td>${fmtUsd(sum(list, aiRunCost))}</td><td>${list.filter((r) => r.loop_detected).length}</td><td>${list.filter((r) => r.error).length}</td></tr>`)
+        .join('')}</tbody></table>`
+    : '<p class="muted" style="margin:0;">Sin llamadas en este período.</p>';
+
+  // Detalle (las 100 más recientes), con el nombre del lead
+  const recent = runs.slice(0, 100);
+  const ids = [...new Set(recent.map((r) => r.prospect_id).filter(Boolean))];
+  const names = new Map();
+  if (ids.length) {
+    const { data: ps } = await supabase.from('prospects').select('id, nombre, phone').in('id', ids);
+    for (const p of ps ?? []) names.set(p.id, p.nombre || p.phone);
+  }
+  document.getElementById('cia-audit-runs').innerHTML = recent.length
+    ? `<table class="cia-table"><thead><tr><th>Fecha</th><th>Canal</th><th>Lead</th><th>Modelo</th><th>Tokens</th><th>Tiempo</th><th>Estado</th></tr></thead><tbody>${recent
+        .map((r) => {
+          const flags = [r.error ? `<span class="cia-flag is-bad" title="${escapeHtml(r.error)}">Error</span>` : '', r.loop_detected ? '<span class="cia-flag is-bad">Bucle</span>' : '', r.blocked ? '<span class="cia-flag is-bad">Bloqueada</span>' : '', r.source === 'lab' ? '<span class="cia-flag">Lab</span>' : ''].join('') || '<span class="cia-flag is-ok">OK</span>';
+          return `<tr><td>${new Date(r.created_at).toLocaleString('es-PE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td><td>${escapeHtml(vname(r.vendor_id))}</td><td>${escapeHtml(names.get(r.prospect_id) ?? (r.source === 'lab' ? 'Prueba' : '—'))}</td><td>${escapeHtml(r.model ?? '—')}</td><td>${r.tokens_in ?? 0} / ${r.tokens_out ?? 0}</td><td>${r.latency_ms ? (r.latency_ms / 1000).toFixed(1) + ' s' : '—'}</td><td>${flags}</td></tr>`;
+        })
+        .join('')}</tbody></table>`
+    : '<p class="muted" style="margin:0;">Sin llamadas en este período.</p>';
+}
+ciaTabLoaders.auditoria = loadCiaAudit;
+['cia-audit-period', 'cia-audit-vendor', 'cia-audit-filter'].forEach((id) => document.getElementById(id)?.addEventListener('change', loadCiaAudit));
+document.getElementById('cia-audit-refresh')?.addEventListener('click', loadCiaAudit);
