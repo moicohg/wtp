@@ -33,3 +33,8 @@ verify_jwt = false
 # Pública: la abre el lead desde WhatsApp (Vercel reenvía /l/<code>).
 [functions.track-link]
 verify_jwt = false
+
+# Laboratorio de IA: el panel la llama con la sesión (getCaller exige admin); las pruebas internas,
+# con x-cron-secret. verify_jwt=false para permitir lo segundo.
+[functions.ai-lab]
+verify_jwt = false

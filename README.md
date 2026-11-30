@@ -245,6 +245,18 @@ Configurable por empresa en Automatización (tabla `followup_settings`; migraci�
 - Si la inscripción se cancela por otro motivo (venta, perdido, chat cerrado, a mano, o se borra la cadencia), el lead sale del seguimiento.
 - En Leads, la lista y el kanban muestran la etiqueta "🔁 En seguimiento" o "❄️ Nutrición".
 
+### Memoria y antibucle de la IA (Fase 1)
+
+Migración `20261201000000_memoria_ia.sql` y módulo `supabase/functions/_shared/agent.ts`, que usan `whatsapp-handler`, `meta-webhook` y `ai-lab`.
+
+- **Historial**: los últimos 30 mensajes en orden (antes se cargaban los 20 más viejos y la IA perdía lo reciente) + `prospects.memoria_resumen`, un resumen acumulado de los mensajes que quedan fuera de esa ventana (`refreshSummary`, cada 10 mensajes viejos nuevos).
+- **Memoria** (`prospects.memoria`, jsonb): intención, modo (`normal` / `agendamiento` / `cita_registrada`), última pregunta, dato pendiente, próxima acción, datos de la cita, interés y qué se envió. La IA la actualiza en cada turno y `mergeMemoria` la fusiona sin borrar datos (un null nunca borra; `enviado` solo pasa a true). Pedir una cita activa el modo agendamiento aunque la IA lo olvide; registrar una cita lo cierra.
+- **Contexto**: prompt comercial del canal (sin cambios) + capa técnica fija (respuestas cortas según la última pregunta, no repetir, agendamiento, seguridad, salida JSON con `reply`, `extracted` y `memoria`) + ficha del lead + historial. Con JSON, los datos del lead (nombre, zona, presupuesto…) vuelven a guardarse.
+- **Antibucle** (`detectLoop`): si la respuesta repite un mensaje o la pregunta de uno de los últimos 4 mensajes y el cliente no pidió repetir, se regenera una vez con una corrección; si insiste, no se envía y se crea la tarea `revisar_ia`.
+- **Idempotencia**: `messages.external_id` (id de Evolution o wamid de Meta) con índice único por lead: un webhook repetido no se procesa dos veces.
+- **Auditoría** (`ai_runs`): modelo, latencia, tokens, intentos, bucle, bloqueo y error de cada llamada; la ven los admins; se borra a los 90 días.
+- **Laboratorio** (`ai-lab`): simula turnos con el prompt y la clave reales de un canal sin enviar WhatsApp ni tocar leads (admin con sesión, o `x-cron-secret` para pruebas internas).
+
 ### Etapas automáticas y columnas por empresa
 
 Migración `20261130300000_etapas_automaticas.sql`. `prospects.etapa` es solo el avance de la venta (la temperatura vive en `label`). Columnas del sistema: Nuevo (etapa `null`) → Calificado → Cita agendada → Por depositar → Venta · En seguimiento · Nutrición · Lead perdido.
@@ -331,6 +343,7 @@ Tablas principales (todas en `public`):
 | `followup_settings` | Seguimiento automático por silencio (activo, días, cadencia) y envío del resumen IA por WhatsApp (una fila por empresa) |
 | `pipeline_stages` | Columnas del tablero de leads por empresa (`key` = valor de `prospects.etapa`; `is_system` no se borra) |
 | `tracked_links` / `link_clicks` | Fichas con seguimiento por lead y cada visita registrada |
+| `ai_runs` | Auditoría de cada llamada a la IA (tokens, latencia, bucles, errores), 90 días |
 | `tasks` | Tareas por lead (`pendiente` / `hecha` / `descartada`), manuales o de sistema. Tabla hija de `prospects` |
 | `prospect_stage_log` | Cuándo un lead pasó a `por_depositar` o `venta` (lo escribe un trigger de `prospects.etapa`). Tabla hija de `prospects` |
 | `metric_targets` / `metric_spend` / `metric_adjustments` | Metas por etapa y alertas (una fila por empresa), inversión mensual y ajustes manuales del embudo (ver [Métricas](#métricas)) |
@@ -393,6 +406,7 @@ Al crear una empresa, un trigger siembra los roles "Administrador" (sistema) y "
 | `purge-media` | pg_cron (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Borra los adjuntos con más de 90 días |
 | `automation-runner` | pg_cron cada 5 min (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Envía los pasos de las cadencias a los leads inscritos (ver [Cadencias](#cadencias)) |
 | `track-link` | El lead desde WhatsApp (`/l/<code>` vía Vercel, `verify_jwt=false`) | Pública; solo redirige links existentes | Registra la visita a una ficha y redirige (ver [Fichas con seguimiento](#fichas-con-seguimiento)) |
+| `ai-lab` | El panel (admin) o pruebas internas (`verify_jwt=false`) | `getCaller` + admin, o `x-cron-secret` | Laboratorio: simula un turno del bot sin enviar WhatsApp (ver [Memoria y antibucle](#memoria-y-antibucle-de-la-ia-fase-1)) |
 | `lead-summary` | pg_cron cada 2 min y el panel (`verify_jwt=false`) | `x-cron-secret` = `CRON_SECRET`, o sesión del usuario (`getCaller` + su RLS sobre el lead) | Resumen IA del lead para el asesor (ver [Tareas y resumen IA](#tareas-y-resumen-ia)) |
 | `lead-alerts` | pg_cron cada minuto (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Avisa por WhatsApp de los leads calificados sin respuesta humana (ver [Reparto de leads y alertas](#reparto-de-leads-y-alertas)) |
 | `metrics-alerts` | pg_cron diario 13:05 UTC = 08:05 Lima (`verify_jwt=false`) | cabecera `x-cron-secret` = `CRON_SECRET` | Resumen de métricas del día anterior (y de la semana, los lunes) a los números de alerta y, si se activa, a cada asesor bajo la meta (ver [Métricas](#métricas)) |

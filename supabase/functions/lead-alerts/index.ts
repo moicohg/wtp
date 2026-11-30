@@ -42,7 +42,21 @@ interface ReactivatedLead {
   alert_phones: string[];
 }
 
-const digits =(p: string | null | undefined) => (p ?? '').replace(/\D/g, '');
+interface InterestLink {
+  link_id: string;
+  prospect_id: string;
+  organization_id: string;
+  vendor_id: string;
+  vendor_name: string;
+  lead_name: string;
+  lead_phone: string;
+  label: string;
+  clicks: number;
+  agent_phone: string | null;
+  alert_phones: string[];
+}
+
+const digits = (p: string | null | undefined) => (p ?? '').replace(/\D/g, '');
 
 // Canales QR conectados por empresa, para enviar desde ellos. Se cachea durante la corrida.
 const sendersByOrg = new Map<string, { id: string; instance: string }[]>();

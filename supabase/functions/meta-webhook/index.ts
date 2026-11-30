@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { detectAppointment } from '../_shared/appointments.ts';
 import { settleBurst, withoutPending } from '../_shared/burst.ts';
+import { alreadyStored, flagStuck, loadRecentHistory, logRun, prospectUpdates, refreshSummary, runAgentTurn, type AgentResult } from '../_shared/agent.ts';
 import { agendaEnabled, aiAllowed, getOrgUsage } from '../_shared/limits.ts';
 import { AIError, classifyAIError, recordAIError, recordAIOk } from '../_shared/ai-health.ts';
 import { adReferralFromMeta, markAdOrigin } from '../_shared/origin.ts';
@@ -18,6 +19,7 @@ interface Vendor {
   ai_model: string;
   ai_api_key: string;
   system_prompt: string | null;
+  ia_enabled: boolean;
 }
 
 interface Prospect {
@@ -41,6 +43,10 @@ interface Prospect {
   retries_current_step: number;
   evasive_count: number;
   ia_enabled: boolean;
+  etapa?: string | null;
+  memoria?: Record<string, unknown> | null;
+  memoria_resumen?: string | null;
+  memoria_resumen_hasta?: string | null;
 }
 
 interface Message {
@@ -48,24 +54,6 @@ interface Message {
   content: string;
 }
 
-interface AIReply {
-  reply: string;
-  extracted: {
-    tipo_operacion?: string | null;
-    zona?: string | null;
-    presupuesto?: number | null;
-    tipo_inmueble?: string | null;
-    horizonte_meses?: number | null;
-    tiene_fondos?: boolean | null;
-    es_decisor?: boolean | null;
-    menciona_requisitos?: boolean | null;
-    nombre?: string | null;
-  };
-  score: number | null;
-  label: 'CALIFICADO' | 'TIBIO' | 'FRIO' | 'DESCARTADO' | null;
-  conversation_step: string;
-  evasive_count: number;
-}
 
 // ── Constantes ───────────────────────────────────────────────────────────────
 
@@ -180,109 +168,8 @@ async function getOrCreateProspect(phone: string, vendorId: string, iaEnabled = 
   return created as Prospect;
 }
 
-async function callAI(
-  vendor: Vendor,
-  history: Message[],
-  messageText: string,
-  prospect: Prospect
-): Promise<AIReply> {
-  const systemPrompt = vendor.system_prompt ?? DEFAULT_SYSTEM_PROMPT;
-  const contextNote = `\n[CONTEXTO ACTUAL DEL PROSPECTO: paso=${prospect.conversation_step}, evasive_count=${prospect.evasive_count}, score_actual=${prospect.score}]`;
 
-  if (vendor.ai_provider === 'anthropic') {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'x-api-key': vendor.ai_api_key,
-        'anthropic-version': '2023-06-01',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: vendor.ai_model,
-        max_tokens: 400,
-        system: systemPrompt + contextNote,
-        messages: [
-          ...history.map(m => ({ role: m.role, content: m.content })),
-          { role: 'user', content: messageText },
-        ],
-      }),
-    });
-    const data = await response.json();
-    if (!response.ok) throw classifyAIError(response.status, data?.error ?? data);
-    return parseAIResponse(data.content?.[0]?.text ?? '');
-  }
 
-  if (vendor.ai_provider === 'openai') {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${vendor.ai_api_key}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: vendor.ai_model,
-        max_tokens: 400,
-        messages: [
-          { role: 'system', content: systemPrompt + contextNote },
-          ...history.map(m => ({ role: m.role, content: m.content })),
-          { role: 'user', content: messageText },
-        ],
-      }),
-    });
-    const data = await response.json();
-    if (!response.ok) throw classifyAIError(response.status, data?.error ?? data);
-    return parseAIResponse(data.choices?.[0]?.message?.content ?? '');
-  }
-
-  if (vendor.ai_provider === 'google') {
-    const model = vendor.ai_model || 'gemini-2.0-flash';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${vendor.ai_api_key}`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt + contextNote }] },
-        contents: [
-          ...history.map(m => ({
-            role: m.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: m.content }],
-          })),
-          { role: 'user', parts: [{ text: messageText }] },
-        ],
-        generationConfig: { maxOutputTokens: 400 },
-      }),
-    });
-    const data = await response.json();
-    if (!response.ok) throw classifyAIError(response.status, data?.error ?? data);
-    return parseAIResponse(data.candidates?.[0]?.content?.parts?.[0]?.text ?? '');
-  }
-
-  throw new Error(`Proveedor de IA no soportado: ${vendor.ai_provider}`);
-}
-
-function parseAIResponse(text: string): AIReply {
-  try {
-    const match = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/) ?? text.match(/(\{[\s\S]*\})/);
-    const jsonStr = match ? match[1] : text;
-    return JSON.parse(jsonStr) as AIReply;
-  } catch {
-    return {
-      reply: text || 'Disculpa, hubo un problema procesando tu mensaje. ¿Puedes intentarlo de nuevo?',
-      extracted: {},
-      score: null,
-      label: null,
-      conversation_step: 'paso_0',
-      evasive_count: 0,
-    };
-  }
-}
-
-function derivePriority(label: string | null): string {
-  if (label === 'CALIFICADO') return 'ALTA';
-  if (label === 'TIBIO') return 'MEDIA';
-  if (label === 'FRIO') return 'BAJA';
-  return 'NINGUNA';
-}
 
 async function hasValidSignature(rawBody: string, header: string | null): Promise<boolean> {
   const secret = Deno.env.get('META_APP_SECRET');
@@ -461,25 +348,22 @@ Deno.serve(async (req: Request) => {
 
           // 2. Buscar o crear prospect
           const prospect = await getOrCreateProspect(from, vendor.id);
+          // Meta reintenta el webhook si no recibe 200 a tiempo: el mismo wamid se procesa una sola vez.
+          const externalId = typeof message.id === 'string' ? message.id : null;
+          if (await alreadyStored(supabase, prospect.id, externalId)) continue;
           await markAdOrigin(supabase, prospect, adReferralFromMeta(message));
 
-          // 3. Cargar historial
-          const { data: historyRows } = await supabase
-            .from('messages')
-            .select('role, content')
-            .eq('prospect_id', prospect.id)
-            .order('created_at', { ascending: true })
-            .limit(20);
-
-          const history = (historyRows ?? []) as Message[];
+          // 3. Historial: los últimos mensajes en orden (antes se cargaban los 20 más viejos).
+          const history = (await loadRecentHistory(supabase, prospect.id)) as Message[];
 
           // 4. Guardar mensaje del usuario ANTES de llamar a la IA
           // (así queda en DB aunque la IA falle)
-          const { data: saved } = await supabase
+          const { data: saved, error: saveError } = await supabase
             .from('messages')
-            .insert({ prospect_id: prospect.id, role: 'user', content: text })
+            .insert({ prospect_id: prospect.id, role: 'user', content: text, external_id: externalId })
             .select('id')
             .single();
+          if (saveError?.code === '23505') continue; // el mismo aviso llegó dos veces a la vez
 
           // Varios mensajes en un mismo aviso de Meta: solo el último espera y responde.
           if (message !== lastBySender.get(from)) continue;
@@ -504,65 +388,56 @@ Deno.serve(async (req: Request) => {
           const fullText = [...earlier, text].join('\n');
           const priorHistory = saved ? withoutPending(history) : history;
 
-          // 5b. Llamar a la IA
-          let aiReply: AIReply;
+          // 5b. Turno del agente: prompt del canal + capa técnica + ficha y memoria del lead + historial reciente.
+          let result: AgentResult;
           try {
-            aiReply = await callAI(vendor, priorHistory, fullText, prospect);
+            result = await runAgentTurn({ vendor, prospect, recent: priorHistory, userText: fullText, defaultPrompt: DEFAULT_SYSTEM_PROMPT });
             await recordAIOk(supabase, vendor);
           } catch (e) {
             // Sin IA no se responde: el mensaje del cliente ya quedó guardado para que lo atienda una persona.
             const aiErr = e instanceof AIError ? e : new AIError('other', String(e instanceof Error ? e.message : e).slice(0, 300));
             console.error('[ia] fallo de la IA, canal', vendor.name, aiErr.kind, aiErr.detail);
             await recordAIError(supabase, vendor, aiErr);
+            await logRun(supabase, { organization_id: vendor.organization_id, prospect_id: prospect.id, vendor_id: vendor.id, source: 'meta', provider: vendor.ai_provider, model: vendor.ai_model, error: `${aiErr.kind}: ${aiErr.detail}` });
+            continue;
+          }
+          await logRun(supabase, { organization_id: vendor.organization_id, prospect_id: prospect.id, vendor_id: vendor.id, source: 'meta', provider: vendor.ai_provider, model: vendor.ai_model, result });
+
+          // Antibucle: la IA iba a repetirse aun después de corregirla. No se envía y lo atiende una persona.
+          if (result.blocked || !result.reply) {
+            await supabase.from('prospects').update({ memoria: result.memoria }).eq('id', prospect.id);
+            await flagStuck(supabase, prospect.id, fullText);
             continue;
           }
 
           // 6. Guardar respuesta del asistente
           await supabase.from('messages').insert([
-            { prospect_id: prospect.id, role: 'assistant', content: aiReply.reply, by_ai: true },
+            { prospect_id: prospect.id, role: 'assistant', content: result.reply, by_ai: true },
           ]);
 
-          // 7. Actualizar prospect
-          const updates: Record<string, unknown> = {
-            conversation_step: aiReply.conversation_step ?? prospect.conversation_step,
-            evasive_count:     aiReply.evasive_count ?? prospect.evasive_count,
-          };
-          if (aiReply.score !== null && aiReply.score !== undefined) updates.score = aiReply.score;
-          if (aiReply.label) {
-            updates.label    = aiReply.label;
-            updates.prioridad = derivePriority(aiReply.label);
-          }
-          const ext = aiReply.extracted ?? {};
-          if (ext.tipo_operacion   != null) updates.tipo_operacion   = ext.tipo_operacion;
-          if (ext.zona             != null) updates.zona             = ext.zona;
-          if (ext.presupuesto      != null) updates.presupuesto      = ext.presupuesto;
-          if (ext.tipo_inmueble    != null) updates.tipo_inmueble    = ext.tipo_inmueble;
-          if (ext.horizonte_meses  != null) updates.horizonte_meses  = ext.horizonte_meses;
-          if (ext.tiene_fondos     != null) updates.tiene_fondos     = ext.tiene_fondos;
-          if (ext.es_decisor       != null) updates.es_decisor       = ext.es_decisor;
-          if (ext.menciona_requisitos !== undefined) updates.menciona_requisitos = ext.menciona_requisitos;
-          if (ext.nombre != null && ext.nombre !== '') updates.nombre = ext.nombre;
-
-          await supabase.from('prospects').update(updates).eq('id', prospect.id);
+          // 7. Actualizar el lead: datos extraídos, memoria y, si el prompt los da, score y etiqueta.
+          await supabase.from('prospects').update(prospectUpdates(prospect, result)).eq('id', prospect.id);
 
           // 7. Enviar respuesta vía Meta Cloud API
-          await sendMetaMessage(phoneNumberId, vendor.meta_access_token, from, aiReply.reply);
+          await sendMetaMessage(phoneNumberId, vendor.meta_access_token, from, result.reply);
+
+          // Resumen acumulado de la parte vieja del chat (no bloquea: la respuesta ya salió).
+          await refreshSummary(supabase, vendor, prospect);
 
           // ¿Quedó una cita? No bloquea la respuesta ya enviada.
           try {
-            if (agendaEnabled(usage)) await detectAppointment(supabase, vendor, prospect, priorHistory, fullText, aiReply.reply);
+            if (agendaEnabled(usage)) await detectAppointment(supabase, vendor, prospect, priorHistory, fullText, result.reply);
           } catch (e) {
             console.warn('[agenda] no se pudo detectar cita:', e);
           }
 
           // 8. Notificar al vendedor si el prospecto queda CALIFICADO
-          if (aiReply.label === 'CALIFICADO' && vendor.phone_number) {
-            const score      = aiReply.score ?? prospect.score;
-            const zona       = ext.zona ?? prospect.zona ?? 'zona no especificada';
+          if (result.label === 'CALIFICADO' && prospect.label !== 'CALIFICADO' && vendor.phone_number) {
+            const ext = result.extracted as { zona?: string; presupuesto?: number };
+            const score = result.score ?? prospect.score;
+            const zona = ext.zona ?? prospect.zona ?? 'zona no especificada';
             const presupuesto = ext.presupuesto ?? prospect.presupuesto;
-            const presStr    = presupuesto
-              ? `$${presupuesto.toLocaleString('es-MX')} MXN`
-              : 'presupuesto no capturado';
+            const presStr = presupuesto ? `${presupuesto.toLocaleString('es-PE')} ${prospect.presupuesto_moneda ?? ''}`.trim() : 'presupuesto no capturado';
             const notif = `🏠 *Nuevo prospecto CALIFICADO*\n\n📱 Teléfono: ${from}\n⭐ Score: ${score}/100\n📍 Zona: ${zona}\n💰 Presupuesto: ${presStr}\n\nResponde a su WhatsApp para contactarlo.`;
             await sendMetaMessage(phoneNumberId, vendor.meta_access_token, vendor.phone_number, notif);
           }
