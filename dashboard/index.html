@@ -106,6 +106,7 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="6" height="16" x="3" y="4" rx="1.5"/><rect width="6" height="10" x="11" y="4" rx="1.5"/><rect width="6" height="13" x="19" y="4" rx="1.5" transform="translate(-2 0)"/></svg><span>Kanban</span>
               </button>
             </div>
+            <button id="leads-stages-btn" class="btn btn-ghost" type="button" title="Editar las columnas del tablero" hidden>⚙ Columnas</button>
             <button id="leads-export-btn" class="btn btn-ghost" type="button" title="Exportar leads a CSV">⬇ Exportar</button>
             <select id="vendor-select" aria-label="Vendor"></select>
           </div>
@@ -502,7 +503,7 @@
                   <div class="filter-panel-list" id="avail-etapas-list"></div>
                 </div>
               </div>
-              <p class="muted" style="margin:0;">ℹ️ Frío = el lead se enfrió (volvió a etapa fría), no un lead nuevo. La creación de leads nunca genera alerta.</p>
+              <p class="muted" style="margin:0;">ℹ️ Son las columnas del tablero de Leads. La creación de leads nunca genera alerta.</p>
             </div>
 
             <div class="field-group">
@@ -1110,8 +1111,8 @@
         <h3 class="section-title">Gestión</h3>
         <form id="manage-form" class="manage-form">
           <label>
-            Etapa <span class="hint">(pipeline manual, ej. por_depositar, venta)</span>
-            <input id="m-etapa" name="etapa" type="text" placeholder="Sin etapa" />
+            Etapa <span class="hint">(columna del tablero)</span>
+            <select id="m-etapa" name="etapa"></select>
           </label>
           <label>
             Etiquetas <span class="hint">(separadas por coma)</span>
@@ -2253,6 +2254,26 @@
   </div>
 
   <!-- Modal: inscribir el chat en una cadencia de seguimiento -->
+  <!-- Columnas del tablero de leads (pipeline_stages) -->
+  <div id="stages-overlay" class="overlay" hidden>
+    <div class="modal">
+      <div class="drawer-header">
+        <h3 style="margin:0;">Columnas del tablero</h3>
+        <button class="btn-icon" id="stages-close" type="button" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="stages-body">
+        <p class="muted" style="margin:0;">Renombra, recolorea u ordena las columnas, o agrega las tuyas. Las marcadas como <b>⚡ automáticas</b> reciben leads solas; el sistema nunca saca a un lead de una columna tuya, de Por depositar, Venta ni Lead perdido.</p>
+        <div id="stages-list" class="stages-list"></div>
+        <button type="button" class="ci-add-btn" id="stages-add">＋ Agregar columna</button>
+        <div class="settings-actions">
+          <span id="stages-status" class="settings-status"></span>
+          <button type="button" class="btn btn-ghost" id="stages-cancel">Cancelar</button>
+          <button type="button" class="btn btn-primary" id="stages-save">Guardar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="ci-auto-overlay" class="overlay" hidden>
     <div class="modal">
       <div class="drawer-header">

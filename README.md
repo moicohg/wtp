@@ -245,6 +245,14 @@ Configurable por empresa en Automatización (tabla `followup_settings`; migraci�
 - Si la inscripción se cancela por otro motivo (venta, perdido, chat cerrado, a mano, o se borra la cadencia), el lead sale del seguimiento.
 - En Leads, la lista y el kanban muestran la etiqueta "🔁 En seguimiento" o "❄️ Nutrición".
 
+### Etapas automáticas y columnas por empresa
+
+Migración `20261130300000_etapas_automaticas.sql`. `prospects.etapa` es solo el avance de la venta (la temperatura vive en `label`). Columnas del sistema: Nuevo (etapa `null`) → Calificado → Cita agendada → Por depositar → Venta · En seguimiento · Nutrición · Lead perdido.
+
+- **Se mueven solas** (triggers `arm_prospect_before` y `arm_appointment_after`): calificado por la IA → `calificado`; cita nueva → `cita_agendada`; entra al seguimiento por silencio → `seguimiento` (guarda la anterior en `etapa_previa`); termina sin responder → `nutricion`; responde → vuelve a `etapa_previa`. Solo se mueven leads en etapas automáticas (`etapa_automatica()`); nunca se saca a nadie de Por depositar, Venta, Lead perdido ni de una columna propia.
+- **Columnas por empresa** (`pipeline_stages`): el admin las edita en Leads › "⚙ Columnas". Las del sistema se renombran, recolorean y reordenan; las propias además se borran (sus leads vuelven a Nuevo). Toda empresa nueva recibe las del sistema (trigger en `organizations`).
+- Los leads que estaban en frío/tibio/caliente pasaron a Nuevo, sin cambiar su `updated_at`.
+
 ### Tareas y resumen IA
 
 Migración `20261130100000_tareas_y_resumen_ia.sql`. Para que el asesor sepa a quién llamar hoy y por qué:
@@ -300,6 +308,7 @@ Tablas principales (todas en `public`):
 | `automations` | Definición de automatizaciones y su audiencia |
 | `automation_enrollments` | Leads inscritos en una cadencia (`activa` / `completada` / `cancelada`). Tabla hija de `prospects`; una sola inscripción activa por lead y cadencia. `source`: `manual` (botón ⚡) o `silencio` (seguimiento automático) |
 | `followup_settings` | Seguimiento automático por silencio (activo, días, cadencia) y envío del resumen IA por WhatsApp (una fila por empresa) |
+| `pipeline_stages` | Columnas del tablero de leads por empresa (`key` = valor de `prospects.etapa`; `is_system` no se borra) |
 | `tasks` | Tareas por lead (`pendiente` / `hecha` / `descartada`), manuales o de sistema. Tabla hija de `prospects` |
 | `prospect_stage_log` | Cuándo un lead pasó a `por_depositar` o `venta` (lo escribe un trigger de `prospects.etapa`). Tabla hija de `prospects` |
 | `metric_targets` / `metric_spend` / `metric_adjustments` | Metas por etapa y alertas (una fila por empresa), inversión mensual y ajustes manuales del embudo (ver [Métricas](#métricas)) |

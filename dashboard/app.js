@@ -201,12 +201,8 @@ const ROLE_TEMPLATES = {
   },
 };
 
-const AVAIL_ETAPA_META = {
-  frio: 'Frío',
-  por_depositar: 'Por depositar',
-  venta: 'Venta',
-  perdido: 'Perdido',
-};
+// Etapas que se pueden elegir en la alerta por cambio de etapa: las columnas de la empresa, menos "Nuevo".
+const availEtapaMeta = () => Object.fromEntries(ETAPA_OPTIONS.filter((o) => o.value).map((o) => [o.value, o.label]));
 
 const AUTOMATION_TEMPLATES = {
   silencio: {
@@ -250,6 +246,7 @@ const AUTOMATION_TEMPLATES = {
 };
 
 const state = {
+  stages: [], // columnas del tablero (pipeline_stages)
   section: 'canales-lista',
   vendors: [],
   agents: [],
@@ -407,15 +404,21 @@ const ORIGEN_OPTIONS = [
 ];
 const origenMeta = (v) => ORIGEN_OPTIONS.find((o) => o.value === (v ?? '')) ?? ORIGEN_OPTIONS[0];
 
-const ETAPA_OPTIONS = [
-  { value: '', label: 'Sin etapa', icon: '—', color: '#6b7280' },
-  { value: 'frio', label: 'Frío', icon: '🌡️', color: '#3763d6' },
-  { value: 'tibio', label: 'Tibio', icon: '🌡️', color: '#e0a83f' },
-  { value: 'caliente', label: 'Caliente', icon: '🌡️', color: '#d1352a' },
-  { value: 'por_depositar', label: 'Por depositar', icon: '📦', color: '#e0a83f' },
-  { value: 'venta', label: 'Venta', icon: '🛒', color: '#3763d6' },
-  { value: 'lead_perdido', label: 'Lead perdido', icon: '🏷️', color: '#6b7280' },
+// Columnas del tablero (etapas). Vienen de pipeline_stages de la empresa (loadStages); esta lista es
+// el respaldo mientras cargan. value '' = "Nuevo" (en la base, etapa null). Ver migración 20261130300000.
+const DEFAULT_STAGES = [
+  { key: 'nuevo', label: 'Nuevo', icon: '🆕', color: '#6b7280', is_system: true },
+  { key: 'calificado', label: 'Calificado', icon: '🔥', color: '#d1352a', is_system: true },
+  { key: 'cita_agendada', label: 'Cita agendada', icon: '📅', color: '#7c3aed', is_system: true },
+  { key: 'por_depositar', label: 'Por depositar', icon: '📦', color: '#e0a83f', is_system: true },
+  { key: 'venta', label: 'Venta', icon: '🛒', color: '#3763d6', is_system: true },
+  { key: 'seguimiento', label: 'En seguimiento', icon: '🔁', color: '#0e7490', is_system: true },
+  { key: 'nutricion', label: 'Nutrición', icon: '❄️', color: '#64748b', is_system: true },
+  { key: 'lead_perdido', label: 'Lead perdido', icon: '🏷️', color: '#6b7280', is_system: true },
 ];
+const stageToOption = (st) => ({ value: st.key === 'nuevo' ? '' : st.key, label: st.label, icon: st.icon, color: st.color });
+let ETAPA_OPTIONS = DEFAULT_STAGES.map(stageToOption);
+const etapaLabel = (key) => (ETAPA_OPTIONS.find((o) => o.value === (key ?? '')) ?? ETAPA_OPTIONS[0]).label;
 const channelComposer = document.getElementById('channel-composer');
 const channelComposerInput = document.getElementById('channel-composer-input');
 const composerStatus = document.getElementById('composer-status');
@@ -2410,11 +2413,11 @@ availPhoneListEl?.addEventListener('click', (ev) => {
 });
 
 function updateEtapasTriggerLabel() {
-  const labels = state.availAlertEtapas.map((k) => AVAIL_ETAPA_META[k]).filter(Boolean);
+  const labels = state.availAlertEtapas.map((k) => availEtapaMeta()[k]).filter(Boolean);
   availEtapasTrigger.innerHTML = `${labels.length ? escapeHtml(labels.join(', ')) : 'Seleccionar etapas…'} <span class="filter-caret">▾</span>`;
 }
 function renderAvailEtapasList() {
-  availEtapasListEl.innerHTML = Object.entries(AVAIL_ETAPA_META)
+  availEtapasListEl.innerHTML = Object.entries(availEtapaMeta())
     .map(
       ([key, label]) =>
         `<label class="filter-option"><input type="checkbox" value="${key}" ${state.availAlertEtapas.includes(key) ? 'checked' : ''} /> ${escapeHtml(label)}</label>`
@@ -2456,7 +2459,7 @@ availMinutesInput?.addEventListener('input', () => {
 
 function renderAvailPreview() {
   if (state.availAlertEtapas.length) {
-    const labels = state.availAlertEtapas.map((k) => AVAIL_ETAPA_META[k]).filter(Boolean).join(', ');
+    const labels = state.availAlertEtapas.map((k) => availEtapaMeta()[k]).filter(Boolean).join(', ');
     availPreviewEtapa.textContent = `🔔 Juan Pérez entró a la etapa "${labels}" en el canal ventas-wsp (vendedor: Karin Goicochea).`;
   } else {
     availPreviewEtapa.textContent = 'Selecciona al menos una etapa para ver el aviso que se enviará cuando un lead llegue a ella.';
@@ -2661,7 +2664,7 @@ function renderEtapasFilter() {
         (e) => `
       <label class="filter-option">
         <input type="checkbox" data-group="etapas" value="${escapeHtml(e)}" ${state.inboxFilters.etapas.has(e) ? 'checked' : ''} />
-        <span>${escapeHtml(e)}</span>
+        <span>${escapeHtml(etapaLabel(e))}</span>
       </label>`
       )
       .join('') || '<p class="muted filter-panel-empty">Todavía no hay etapas asignadas.</p>';
@@ -2868,7 +2871,7 @@ function renderInboxList() {
       const name = r.nombre || r.phone;
       const preview = r.last_message ? (r.last_message_role === 'assistant' ? `Tú: ${r.last_message}` : r.last_message) : 'Sin mensajes todavía';
       const tags = [
-        r.etapa ? `<span class="tag-pill tag-etapa">${escapeHtml(r.etapa)}</span>` : '',
+        r.etapa ? `<span class="tag-pill tag-etapa">${escapeHtml(etapaLabel(r.etapa))}</span>` : '',
         `<span class="tag-pill tag-${r.estado_conversacion}">${escapeHtml(r.estado_conversacion)}</span>`,
         r.is_prestado ? `<span class="tag-pill tag-prestado">Prestado</span>` : '',
       ].join('');
@@ -3885,7 +3888,7 @@ state.leadsView = (() => {
 function leadEtapa(p) {
   const e = p.etapa ?? '';
   if (e === 'perdido') return 'lead_perdido';
-  return ETAPA_OPTIONS.some((o) => o.value === e) ? e : '';
+  return ETAPA_OPTIONS.some((o) => o.value === e) ? e : ''; // etapa desconocida o borrada → Nuevo
 }
 
 function leadAvatar(p) {
@@ -4039,6 +4042,129 @@ leadsKanbanEl.addEventListener('drop', (ev) => {
   moveLeadToEtapa(id, col.dataset.etapa);
 });
 
+// ── Columnas del tablero (pipeline_stages) ──────────────────────────────────
+// Las del sistema se pueden renombrar, recolorear y reordenar; las propias, además, borrar.
+// Solo el administrador de la empresa las edita (lo exige el RLS).
+
+async function loadStages() {
+  const { data, error } = await supabase.from('pipeline_stages').select('*').order('position');
+  if (error) {
+    console.error('Error cargando etapas:', error.message);
+    return;
+  }
+  state.stages = data?.length ? data : DEFAULT_STAGES.map((st, i) => ({ ...st, position: (i + 1) * 10 }));
+  ETAPA_OPTIONS = state.stages.map(stageToOption);
+  const btn = document.getElementById('leads-stages-btn');
+  if (btn) btn.hidden = !state.me?.isAdmin || !data?.length;
+}
+
+const stagesOverlay = document.getElementById('stages-overlay');
+const stagesListEl = document.getElementById('stages-list');
+const stagesStatusEl = document.getElementById('stages-status');
+let stagesDraft = [];
+
+function renderStagesDraft() {
+  stagesListEl.innerHTML = stagesDraft
+    .map(
+      (st, i) => `
+    <div class="stage-row" data-i="${i}">
+      <div class="stage-move">
+        <button type="button" class="btn-icon" data-stage-act="up" ${i === 0 ? 'disabled' : ''} aria-label="Subir">▲</button>
+        <button type="button" class="btn-icon" data-stage-act="down" ${i === stagesDraft.length - 1 ? 'disabled' : ''} aria-label="Bajar">▼</button>
+      </div>
+      <input type="text" class="stage-icon" data-field="icon" maxlength="8" value="${escapeHtml(st.icon)}" aria-label="Ícono" />
+      <input type="text" class="stage-label" data-field="label" maxlength="40" value="${escapeHtml(st.label)}" aria-label="Nombre" />
+      <input type="color" class="stage-color" data-field="color" value="${escapeHtml(st.color)}" aria-label="Color" />
+      ${st.is_system
+        ? `<span class="stage-tag" title="${STAGE_AUTO_HINT[st.key] ?? 'Etapa del sistema'}">${STAGE_AUTO_HINT[st.key] ? '⚡ automática' : 'sistema'}</span>`
+        : '<button type="button" class="btn-icon stage-del" data-stage-act="delete" title="Eliminar columna" aria-label="Eliminar columna">🗑</button>'}
+    </div>`
+    )
+    .join('');
+}
+
+const STAGE_AUTO_HINT = {
+  nuevo: 'Aquí entran los leads nuevos',
+  calificado: 'El lead llega solo cuando la IA lo califica',
+  cita_agendada: 'El lead llega solo cuando se agenda una cita',
+  seguimiento: 'El lead llega solo cuando deja de contestar (seguimiento automático)',
+  nutricion: 'El lead llega solo cuando termina el seguimiento sin responder',
+};
+
+function openStagesModal() {
+  stagesDraft = state.stages.map((st) => ({ ...st }));
+  renderStagesDraft();
+  stagesStatusEl.textContent = '';
+  stagesStatusEl.className = 'settings-status';
+  stagesOverlay.hidden = false;
+}
+const closeStagesModal = () => (stagesOverlay.hidden = true);
+
+document.getElementById('leads-stages-btn')?.addEventListener('click', openStagesModal);
+document.getElementById('stages-close')?.addEventListener('click', closeStagesModal);
+document.getElementById('stages-cancel')?.addEventListener('click', closeStagesModal);
+stagesOverlay?.addEventListener('click', (ev) => ev.target === stagesOverlay && closeStagesModal());
+
+stagesListEl?.addEventListener('input', (ev) => {
+  const row = ev.target.closest('.stage-row');
+  const field = ev.target.dataset.field;
+  if (row && field) stagesDraft[Number(row.dataset.i)][field] = ev.target.value;
+});
+stagesListEl?.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-stage-act]');
+  const row = ev.target.closest('.stage-row');
+  if (!btn || !row) return;
+  const i = Number(row.dataset.i);
+  const act = btn.dataset.stageAct;
+  if (act === 'up' && i > 0) [stagesDraft[i - 1], stagesDraft[i]] = [stagesDraft[i], stagesDraft[i - 1]];
+  else if (act === 'down' && i < stagesDraft.length - 1) [stagesDraft[i + 1], stagesDraft[i]] = [stagesDraft[i], stagesDraft[i + 1]];
+  else if (act === 'delete') {
+    const st = stagesDraft[i];
+    const n = state.prospects.filter((p) => p.etapa && p.etapa === st.key).length;
+    if (st.id && !(await confirmDialog(`¿Eliminar la columna "${st.label}"?${n ? ` Sus leads (${n} en este canal) vuelven a Nuevo.` : ''}`))) return;
+    stagesDraft.splice(i, 1);
+  }
+  renderStagesDraft();
+});
+document.getElementById('stages-add')?.addEventListener('click', () => {
+  stagesDraft.push({ label: 'Nueva columna', icon: '🏷️', color: '#6b7280', is_system: false });
+  renderStagesDraft();
+  stagesListEl.querySelector('.stage-row:last-child .stage-label')?.select();
+});
+
+document.getElementById('stages-save')?.addEventListener('click', async () => {
+  if (stagesDraft.some((st) => !st.label.trim())) {
+    stagesStatusEl.textContent = 'Todas las columnas necesitan un nombre.';
+    stagesStatusEl.className = 'settings-status err';
+    return;
+  }
+  stagesStatusEl.textContent = 'Guardando…';
+  stagesStatusEl.className = 'settings-status';
+  const keep = new Set(stagesDraft.filter((st) => st.id).map((st) => st.id));
+  const removed = state.stages.filter((st) => !st.is_system && !keep.has(st.id));
+  const ops = [
+    ...removed.map((st) => supabase.from('pipeline_stages').delete().eq('id', st.id)),
+    ...stagesDraft.map((st, i) => {
+      const row = { label: st.label.trim(), icon: (st.icon || '🏷️').trim(), color: st.color, position: (i + 1) * 10 };
+      return st.id ? supabase.from('pipeline_stages').update(row).eq('id', st.id) : supabase.from('pipeline_stages').insert(row);
+    }),
+  ];
+  const results = await Promise.all(ops);
+  const failed = results.find((r) => r.error);
+  await loadStages();
+  if (failed) {
+    stagesStatusEl.textContent = `Error: ${failed.error.message}`;
+    stagesStatusEl.className = 'settings-status err';
+    stagesDraft = state.stages.map((st) => ({ ...st }));
+    renderStagesDraft();
+    return;
+  }
+  if (removed.length) await loadProspects();
+  renderTable();
+  closeStagesModal();
+  notify('Columnas guardadas ✓');
+});
+
 // ── Exportar leads a CSV ─────────────────────────────────────────────────────
 // Descarga los leads que el usuario puede ver (las políticas recortan por empresa y por asesor),
 // del canal abierto o de todos, y de todas las etapas o solo las elegidas.
@@ -4172,7 +4298,8 @@ async function openDrawer(prospectOrId) {
     .map(([label, value]) => `<div class="fact-label">${label}</div><div class="fact-value">${escapeHtml(value)}</div>`)
     .join('');
 
-  manageForm.elements['etapa'].value = p.etapa ?? '';
+  manageForm.elements['etapa'].innerHTML = ETAPA_OPTIONS.map((o) => `<option value="${escapeHtml(o.value)}">${o.icon} ${escapeHtml(o.label)}</option>`).join('');
+  manageForm.elements['etapa'].value = leadEtapa(p);
   manageForm.elements['etiquetas'].value = (p.etiquetas ?? []).join(', ');
   manageForm.elements['estado_conversacion'].value = p.estado_conversacion ?? 'activo';
   manageForm.elements['handled_by_agent_id'].value = p.handled_by_agent_id ?? '';
@@ -4350,7 +4477,7 @@ function renderChannelContacts() {
     .map((r) => {
       const name = r.nombre || r.phone;
       const tags = [
-        r.etapa ? `<span class="tag-pill tag-etapa">${escapeHtml(r.etapa)}</span>` : '',
+        r.etapa ? `<span class="tag-pill tag-etapa">${escapeHtml(etapaLabel(r.etapa))}</span>` : '',
         `<span class="tag-pill tag-${r.estado_conversacion}">${escapeHtml(r.estado_conversacion)}</span>`,
       ].join('');
       return `
@@ -4666,7 +4793,7 @@ function renderOrigenPanel(current) {
 }
 
 function renderEtapaPanel(current) {
-  ctEtapaPanel.innerHTML = ETAPA_OPTIONS.filter((o) => o.value)
+  ctEtapaPanel.innerHTML = ETAPA_OPTIONS
     .map(
       (o) => `
     <div class="ct-option" data-value="${o.value}">
@@ -5455,7 +5582,7 @@ ctEtapaPanel.addEventListener('click', async (ev) => {
   const opt = ev.target.closest('.ct-option[data-value]');
   if (!opt) return;
   ctEtapaPanel.hidden = true;
-  await updateActiveProspect({ etapa: opt.dataset.value });
+  await updateActiveProspect({ etapa: opt.dataset.value || null });
   setEtapaChip(opt.dataset.value);
 });
 
@@ -7226,7 +7353,7 @@ document.addEventListener('keydown', (ev) => {
 // ── Init ─────────────────────────────────────────────────────────────────────
 
 async function startApp() {
-  await Promise.all([loadAgents(), loadVendors(), loadCustomFields(), loadRoles()]);
+  await Promise.all([loadAgents(), loadVendors(), loadCustomFields(), loadRoles(), loadStages()]);
   setSection(defaultSection());
   if (can('agenda.view_priority_queue') && sectionEnabled('agenda')) loadAgenda().catch(() => {});
   if (state.vendorId) {
@@ -7467,7 +7594,7 @@ function renderAgendaFocus() {
         <div class="ag-lead-top">
           <span class="ag-avatar ag-avatar-lg">${escapeHtml(digits.slice(0, 2) || '?')}</span>
           <div>
-            <div class="ag-lead-name">${escapeHtml(agDisplayName(r))} <span class="ag-chip">${escapeHtml(r.etapa || 'Nuevo')}</span></div>
+            <div class="ag-lead-name">${escapeHtml(agDisplayName(r))} <span class="ag-chip">${escapeHtml(etapaLabel(r.etapa))}</span></div>
             <div class="ag-lead-meta">${escapeHtml(agFormatPhone(r.phone))} · 💬 ${escapeHtml(r.vendor_name ?? '')}</div>
           </div>
         </div>
@@ -7522,7 +7649,7 @@ function renderAgendaQueue() {
           <span class="ag-pos">${pos}</span>
           <span class="ag-lead-cell"><span class="ag-avatar">${escapeHtml(digits.slice(0, 2) || '?')}</span>
             <span><b>${escapeHtml(agDisplayName(r))}</b>${r.id === agendaState.focusId ? ' <span class="ag-focus-tag">EN FOCO</span>' : ''}<small>${escapeHtml(r.reasons[0][1])}: ${escapeHtml(r.reasons[0][2])}</small></span></span>
-          <span><span class="ag-chip">${escapeHtml(r.etapa || 'Nuevo')}</span></span>
+          <span><span class="ag-chip">${escapeHtml(etapaLabel(r.etapa))}</span></span>
           <span class="ag-prio"><b>${r.priority}</b><i><u style="width:${r.priority}%"></u></i></span>
           <span class="ag-row-actions"><button type="button" class="ag-btn ag-btn-sq" data-ag-row="open" title="Abrir conversación" aria-label="Abrir conversación">💬</button><button type="button" class="ag-btn ag-btn-sq" data-ag-row="attended" title="Marcar como atendido" aria-label="Marcar como atendido">✓</button></span>
         </div>`;
