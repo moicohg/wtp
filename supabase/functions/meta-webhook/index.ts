@@ -1,7 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { detectAppointment } from '../_shared/appointments.ts';
 import { settleBurst, withoutPending } from '../_shared/burst.ts';
-import { alreadyStored, flagStuck, handoffTask, loadRecentHistory, logRun, pauseHours, prospectUpdates, refreshSummary, runAgentTurn, type AgentResult } from '../_shared/agent.ts';
+import { alreadyStored, flagStuck, handoffTask, loadFichaFields, loadRecentHistory, logRun, pauseHours, prospectUpdates, refreshSummary, runAgentTurn, type AgentResult } from '../_shared/agent.ts';
 import { legacyCallAI, legacyUpdates, type ClaudeReply } from '../_shared/legacy-ai.ts';
 import { agendaEnabled, aiAllowed, getOrgUsage } from '../_shared/limits.ts';
 import { AIError, classifyAIError, recordAIError, recordAIOk } from '../_shared/ai-health.ts';
@@ -50,6 +50,8 @@ interface Prospect {
   memoria_resumen?: string | null;
   memoria_resumen_hasta?: string | null;
   ia_pausada_hasta?: string | null;
+  custom_field_values?: Record<string, unknown> | null;
+  custom_field_meta?: Record<string, { origen?: string; at?: string }> | null;
 }
 
 interface Message {
@@ -417,8 +419,9 @@ Deno.serve(async (req: Request) => {
           let replyExt: { zona?: string | null; presupuesto?: number | null };
           if (v2) {
             let result: AgentResult;
+            const ficha = await loadFichaFields(supabase, vendor.organization_id); // campos del rubro de la empresa
             try {
-              result = await runAgentTurn({ vendor, prospect, recent: priorHistory, userText: fullText, defaultPrompt: DEFAULT_SYSTEM_PROMPT });
+              result = await runAgentTurn({ vendor, prospect, recent: priorHistory, userText: fullText, defaultPrompt: DEFAULT_SYSTEM_PROMPT, ficha });
               await recordAIOk(supabase, vendor);
             } catch (e) {
               // Sin IA no se responde: el mensaje del cliente ya quedó guardado para que lo atienda una persona.
@@ -443,7 +446,7 @@ Deno.serve(async (req: Request) => {
             ]);
 
             // 7. Actualizar el lead: datos extraídos, memoria y, si corresponde, derivación a un asesor.
-            const updates = prospectUpdates(prospect, result);
+            const updates = prospectUpdates(prospect, result, ficha);
             if (result.handoff) updates.ia_pausada_hasta = new Date(Date.now() + (await pauseHours(supabase, vendor.organization_id)) * 3600_000).toISOString();
             await supabase.from('prospects').update(updates).eq('id', prospect.id);
             if (result.handoff) await handoffTask(supabase, prospect.id, result.handoff.motivo, fullText);

@@ -1167,7 +1167,7 @@ async function loadProfiles() {
 // Campos personalizados: definición global (compartida en todos los canales y
 // chats); el valor de cada campo sí es por prospecto (custom_field_values).
 async function loadCustomFields() {
-  const { data, error } = await supabase.from('custom_fields').select('*').order('created_at', { ascending: true });
+  const { data, error } = await supabase.from('custom_fields').select('*').order('position', { ascending: true }).order('created_at', { ascending: true });
   if (error) {
     console.error('Error cargando campos personalizados:', error.message);
     return;
@@ -4372,7 +4372,10 @@ async function openLeadsExport() {
     exportStatusEl.className = 'settings-status err';
     return;
   }
-  exportState.rows = data ?? [];
+  // La ficha (memoria y campos del rubro) no está en la vista prospect_inbox: se trae aparte.
+  const { data: extra } = await supabase.from('prospects').select('id, memoria, custom_field_values').limit(10000);
+  const byId = new Map((extra ?? []).map((x) => [x.id, x]));
+  exportState.rows = (data ?? []).map((r) => ({ ...r, ...(byId.get(r.id) ?? {}) }));
   exportStatusEl.textContent = '';
   exportStatusEl.className = 'settings-status';
   renderExportOptions();
@@ -4388,7 +4391,9 @@ const limaStamp = (iso) => (iso ? new Date(iso).toLocaleString('sv-SE', { timeZo
 
 function downloadLeadsCsv() {
   const rows = exportScoped().filter((r) => exportState.etapas.has(leadEtapa(r)));
-  const header = ['Nombre', 'Teléfono', 'Canal', 'Asesor', 'Etapa', 'Temperatura', 'Score', 'Prioridad', 'Origen', 'Detalle del origen', 'Zona', 'Presupuesto', 'Moneda', 'Operación', 'Inmueble', 'Paso', 'Etiquetas', 'Notas', 'Creado', 'Actualizado'];
+  const fields = state.customFields;
+  const header = ['Nombre', 'Teléfono', 'Canal', 'Asesor', 'Etapa', 'Temperatura', 'Score', 'Prioridad', 'Origen', 'Detalle del origen', 'Zona', 'Presupuesto', 'Moneda', 'Operación', 'Inmueble', 'Paso', 'Etiquetas', 'Notas', 'Creado', 'Actualizado',
+    'Intención', 'Siguiente acción', 'Cita', 'Material enviado', ...fields.map((f) => f.name)];
   const lines = rows.map((r) =>
     [
       r.nombre, r.phone, r.vendor_name, r.handled_by_name,
@@ -4396,6 +4401,13 @@ function downloadLeadsCsv() {
       r.label, r.score, r.prioridad, r.origen ? origenMeta(r.origen).label : '', r.origen_detalle,
       r.zona, r.presupuesto, r.presupuesto != null ? r.presupuesto_moneda : '', r.tipo_operacion, r.tipo_inmueble,
       r.conversation_step, (r.etiquetas ?? []).join(' | '), r.notas, limaStamp(r.created_at), limaStamp(r.updated_at),
+      r.memoria?.intencion, r.memoria?.proxima_accion,
+      [r.memoria?.cita?.tipo, r.memoria?.cita?.fecha, r.memoria?.cita?.hora].filter(Boolean).join(' · '),
+      Object.entries(r.memoria?.enviado ?? {}).filter(([, v]) => v === true).map(([k]) => ENVIADO_LABEL[k] ?? k).join(' | '),
+      ...fields.map((f) => {
+        const v = r.custom_field_values?.[f.id];
+        return Array.isArray(v) ? v.join(' | ') : typeof v === 'boolean' ? (v ? 'Sí' : 'No') : v;
+      }),
     ]
       .map(csvCell)
       .join(',')
@@ -4601,6 +4613,7 @@ async function refreshChannelProspects(vendorId) {
       setPerfilChip(p.perfil);
       setEtapaChip(p.etapa);
       setIaPauseUI(p);
+      renderFicha(p);
       setIaToggleUI(p.ia_enabled);
       setEstadoPill(p.estado_conversacion);
       setTempMeter(p.score, p.label);
@@ -4699,6 +4712,7 @@ async function openChannelProspect(prospectId) {
   ciZona.value = p.zona ?? '';
   ciPresupuesto.value = p.presupuesto ?? '';
   ciNotas.value = p.notas ?? '';
+  renderFicha(p);
   renderCiResumen(p);
   loadCiTasks(p.id);
   loadCiLinks(p.id);
@@ -5773,6 +5787,7 @@ async function saveChannelInfo(ev) {
       calif_urgencia: state.ciCalif.urgencia,
       calif_autoridad: state.ciCalif.autoridad,
       custom_field_values: state.ciCustomValues,
+      custom_field_meta: fichaMetaAfterHumanEdit(prospectId),
     })
     .eq('id', prospectId)
     .select('score, label, prioridad')
@@ -7713,7 +7728,7 @@ async function loadAgenda() {
   const endOfToday = new Date(startOfDay(new Date()).getTime() + 86400000).toISOString();
   const [inbox, extra, appts, tasks] = await Promise.all([
     supabase.from('prospect_inbox').select('*'),
-    supabase.from('prospects').select('id, calif_urgencia, snoozed_until, attended_at, fichas_vistas'),
+    supabase.from('prospects').select('id, calif_urgencia, snoozed_until, attended_at, fichas_vistas, memoria, custom_field_values'),
     supabase.from('appointments').select('*').neq('status', 'cancelada').gte('scheduled_at', since).order('scheduled_at'),
     supabase.from('tasks').select('*').eq('status', 'pendiente').lt('due_at', endOfToday).order('due_at').limit(100),
   ]);
@@ -7878,6 +7893,7 @@ function renderAgendaFocus() {
         </div>
         <div class="ag-why-title">POR QUÉ AHORA</div>
         ${r.reasons.map(([i, b, t]) => `<div class="ag-why"><span>${i}</span><div><b>${escapeHtml(b)}:</b> ${escapeHtml(t)}</div></div>`).join('')}
+        ${agFichaSnippet(r)}
         ${r.last_message ? `<div class="ag-last">“${escapeHtml(String(r.last_message).slice(0, 140))}”</div>` : ''}
       </div>
       <div class="ag-focus-score">
@@ -8997,6 +9013,7 @@ function ciaLabReset() {
   ciaState.history = [];
   ciaState.memoria = {};
   ciaState.lead = {};
+  ciaState.campos = {};
   ciaLabThread.innerHTML = '<p class="muted cia-lab-empty">Escribe como si fueras un cliente. Nada se envía por WhatsApp ni se guarda en tus leads.</p>';
   ciaLabFlags.innerHTML = '<span class="muted">Sin turnos todavía.</span>';
   document.getElementById('cia-lab-memoria').textContent = '{}';
@@ -9033,6 +9050,7 @@ document.getElementById('cia-lab-form')?.addEventListener('submit', async (ev) =
         message: text,
         memoria: ciaState.memoria,
         prospect: ciaState.lead,
+        campos: ciaState.campos ?? {},
         prompt_override: document.getElementById('cia-lab-prompt').value.trim() || undefined,
       }),
     });
@@ -9045,6 +9063,7 @@ document.getElementById('cia-lab-form')?.addEventListener('submit', async (ev) =
     ciaState.memoria = d.memoria ?? {};
     // Igual que en el bot real: los datos nuevos se suman a la ficha y un vacío no borra.
     for (const [k, v] of Object.entries(d.extracted ?? {})) if (v !== null && v !== '' && v !== undefined) ciaState.lead[k] = v;
+    ciaState.campos = d.campos ?? {};
     const flag = (ok, label) => `<span class="cia-flag ${ok ? 'is-ok' : 'is-bad'}">${label}</span>`;
     ciaLabFlags.innerHTML = [
       flag(!d.loop_detected, d.loop_detected ? `🔁 Bucle detectado (${d.attempts} intentos)` : 'Sin bucle'),
@@ -9055,7 +9074,7 @@ document.getElementById('cia-lab-form')?.addEventListener('submit', async (ev) =
       `<span class="cia-flag">${((d.latency_ms ?? 0) / 1000).toFixed(1)} s</span>`,
     ].join('');
     document.getElementById('cia-lab-memoria').textContent = JSON.stringify(ciaState.memoria, null, 2);
-    document.getElementById('cia-lab-datos').textContent = JSON.stringify(ciaState.lead, null, 2);
+    document.getElementById('cia-lab-datos').textContent = JSON.stringify({ ...ciaState.lead, ...(ciaState.campos ?? {}) }, null, 2);
     document.getElementById('cia-lab-context').textContent = d.context ?? '';
   } catch (e) {
     ciaLabThread.querySelector('.is-typing')?.remove();
@@ -9392,4 +9411,199 @@ async function loadMxAi(range) {
       ${kpi((d.bucles ?? 0) + (d.ia_trabada ?? 0), 'bucles / IA trabada', `${d.errores ?? 0} errores`)}
       ${kpi(d.runs ? fmtUsd(cost) : '—', 'costo IA estimado', d.runs && d.leads_ia ? `${fmtUsd(cost / d.leads_ia)} por lead` : 'solo canales con IA mejorada')}
     </div>`;
+}
+
+
+// ── Ficha del prospecto (núcleo universal + campos del rubro; migración 20261201500000) ──
+const ciFichaEl = document.getElementById('ci-ficha');
+const FICHA_MONEY = /(precio|inicial|cuota|monto|saldo)/;
+const ENVIADO_LABEL = { ubicacion: 'Ubicación', video: 'Video', brochure: 'Brochure', fotos: 'Fotos', cotizacion: 'Cotización', documentos: 'Documentos', temario: 'Temario', catalogo: 'Catálogo' };
+
+function fichaTemp(p) {
+  if ((p.etiquetas ?? []).includes('Prioritario')) return ['Prioritario', 'is-hot'];
+  return { CALIFICADO: ['Caliente', 'is-hot'], TIBIO: ['Tibio', 'is-warm'], DESCARTADO: ['Descartado', 'is-cold'] }[p.label] ?? ['Frío', 'is-cold'];
+}
+
+function fichaEstado(p) {
+  const m = p.memoria ?? {};
+  if (p.aviso_derivado || p.ia_pausa_motivo === 'derivado') return 'Derivado a asesor';
+  if (m.modo === 'agendamiento') return 'Cita en coordinación';
+  if (m.modo === 'cita_registrada') return 'Cita registrada';
+  return etapaLabel(p.etapa);
+}
+
+function fichaValue(field, value, values) {
+  if (Array.isArray(value)) return value.join(', ');
+  if (typeof value === 'boolean') return value ? 'Sí' : 'No';
+  if (field.field_type === 'number' && field.key && FICHA_MONEY.test(field.key)) {
+    const monedaField = state.customFields.find((f) => f.key === 'moneda');
+    const cur = monedaField ? values[monedaField.id] : null;
+    const prefix = cur === 'USD' ? 'US$' : 'S/';
+    return `${prefix}${Number(value).toLocaleString('es-PE', { maximumFractionDigits: 2 })}`;
+  }
+  if (field.field_type === 'number' && /metraje|area/.test(field.key ?? '')) return `${Number(value).toLocaleString('es-PE')} m²`;
+  if (field.field_type === 'number' && /plazo/.test(field.key ?? '')) return `${value} meses`;
+  return String(value);
+}
+
+function renderFicha(p) {
+  if (!ciFichaEl || !p) return;
+  const m = p.memoria ?? {};
+  const values = p.custom_field_values ?? {};
+  const meta = p.custom_field_meta ?? {};
+  const [tempLabel, tempCls] = fichaTemp(p);
+  const row = (label, value, badge = '') => (value === null || value === undefined || value === '' ? '' : `<div class="ficha-row"><span>${escapeHtml(label)}</span><b>${escapeHtml(String(value))}${badge}</b></div>`);
+
+  const cita = m.cita ?? {};
+  const citaTxt = [cita.tipo, cita.fecha, cita.hora].filter(Boolean).join(' · ');
+  const enviados = Object.entries(m.enviado ?? {}).filter(([, v]) => v === true).map(([k]) => ENVIADO_LABEL[k] ?? k.replace(/_/g, ' '));
+  const nucleo = [
+    row('Nombre', p.nombre),
+    row('Presupuesto', p.presupuesto ? fmtMoney(p.presupuesto, p.presupuesto_moneda) : ''),
+    row('Intención', m.intencion),
+    row('Estado', fichaEstado(p)),
+    row('Cita', citaTxt),
+    row('Movilidad', cita.movilidad),
+    row('Asistentes', cita.asistentes),
+    row('Confirmar por', cita.canal_confirmacion),
+    enviados.length ? `<div class="ficha-row"><span>Material enviado</span><b>${enviados.map((e) => `<span class="ficha-chip">✓ ${escapeHtml(e)}</span>`).join('')}</b></div>` : '',
+  ].join('');
+
+  // Campos del rubro, agrupados por categoría (solo los que tienen valor).
+  const groups = new Map();
+  for (const f of state.customFields) {
+    const v = values[f.id];
+    if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) continue;
+    const cat = f.category || 'Otros datos';
+    if (!groups.has(cat)) groups.set(cat, []);
+    const origin = meta[f.id]?.origen === 'asesor' ? '<i class="ficha-origin is-human" title="Confirmado por un asesor">✓</i>' : meta[f.id]?.origen === 'ia' ? '<i class="ficha-origin" title="Lo llenó la IA">IA</i>' : '';
+    groups.get(cat).push(row(f.name, fichaValue(f, v, values), origin));
+  }
+  const rubro = [...groups.entries()].map(([cat, rows]) => `<div class="ficha-cat">${escapeHtml(cat)}</div>${rows.join('')}`).join('');
+  const next = m.proxima_accion || (m.pendiente ? `Conseguir: ${m.pendiente}` : '');
+
+  ciFichaEl.innerHTML =
+    nucleo || rubro
+      ? `<div class="ficha-head"><span class="ficha-temp ${tempCls}">${tempLabel}</span>${m.actualizado_at ? `<small class="muted">Actualizada ${agTimeAgo(m.actualizado_at)}</small>` : ''}</div>
+         ${nucleo}${rubro}
+         ${next ? `<div class="ficha-next"><span>Siguiente acción comercial</span><b>${escapeHtml(next)}</b></div>` : ''}
+         <button type="button" class="ci-add-btn" id="ci-ficha-edit">✎ Corregir o confirmar datos</button>`
+      : '<p class="muted" style="margin:0;">La ficha se llena sola cuando la IA conversa con el lead (canales con IA mejorada). También puedes completar los campos abajo.</p>';
+}
+
+ciFichaEl?.addEventListener('click', (ev) => {
+  if (!ev.target.closest('#ci-ficha-edit')) return;
+  const sec = ciCustomFieldsList.closest('details');
+  if (sec) {
+    sec.open = true;
+    sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+});
+
+// Lo que un asesor cambia o confirma en los campos queda como "asesor": la IA ya no lo sobrescribe.
+function fichaMetaAfterHumanEdit(prospectId) {
+  const p = state.channelProspects.find((x) => x.id === prospectId);
+  const before = p?.custom_field_values ?? {};
+  const meta = { ...(p?.custom_field_meta ?? {}) };
+  const now = new Date().toISOString();
+  for (const [id, v] of Object.entries(state.ciCustomValues)) {
+    if (JSON.stringify(before[id] ?? null) !== JSON.stringify(v ?? null)) meta[id] = { origen: 'asesor', at: now };
+  }
+  return meta;
+}
+
+// ── Centro IA › Ficha: plantilla por rubro y campos que llena la IA ──
+const RUBRO_LABEL = { lotes: 'Terrenos y lotes', inmobiliaria: 'Inmobiliaria', autos: 'Autos', educacion: 'Educación', salud: 'Salud y estética', servicios: 'Servicios' };
+async function loadCiaFicha() {
+  await loadCustomFields();
+  const { data: org } = await supabase.from('organizations').select('rubro').eq('id', state.me.organization.id).maybeSingle();
+  const pill = document.getElementById('cia-ficha-rubro');
+  pill.textContent = org?.rubro ? RUBRO_LABEL[org.rubro] ?? org.rubro : 'Sin rubro';
+  pill.classList.toggle('is-on', Boolean(org?.rubro));
+  if (org?.rubro) document.getElementById('cia-ficha-template').value = org.rubro;
+  document.querySelectorAll('#view-centro-ia [data-admin-only]').forEach((el) => (el.hidden = !state.me.isAdmin));
+  const canEdit = can('leads.edit');
+  const list = document.getElementById('cia-ficha-fields');
+  list.innerHTML = state.customFields.length
+    ? `<table class="cia-table cia-ficha-table"><thead><tr><th></th><th>Campo</th><th>Categoría</th><th>La IA lo llena</th><th>Instrucción para la IA</th><th></th></tr></thead><tbody>${state.customFields
+        .map(
+          (f, i) => `<tr data-cf="${f.id}">
+          <td class="cia-move"><button type="button" class="btn-icon" data-cf-act="up" ${i === 0 || !canEdit ? 'disabled' : ''} aria-label="Subir">▲</button><button type="button" class="btn-icon" data-cf-act="down" ${i === state.customFields.length - 1 || !canEdit ? 'disabled' : ''} aria-label="Bajar">▼</button></td>
+          <td><b>${escapeHtml(f.name)}</b><br><small class="muted">${escapeHtml(cfType(f.field_type).label)}${f.key ? ` · ${escapeHtml(f.key)}` : ''}</small></td>
+          <td><input type="text" data-cf-field="category" maxlength="40" value="${escapeHtml(f.category ?? '')}" placeholder="Otros datos" ${canEdit ? '' : 'disabled'} /></td>
+          <td><input type="checkbox" data-cf-field="ai_fill" ${f.ai_fill ? 'checked' : ''} ${canEdit && f.key ? '' : 'disabled'} title="${f.key ? '' : 'Los campos creados a mano necesitan una clave: vuelve a crearlo desde una plantilla'}" /></td>
+          <td><input type="text" data-cf-field="ai_hint" maxlength="200" value="${escapeHtml(f.ai_hint ?? '')}" placeholder="Qué debe anotar la IA" ${canEdit ? '' : 'disabled'} /></td>
+          <td>${canEdit ? '<button type="button" class="btn-icon" data-cf-act="delete" title="Eliminar campo" aria-label="Eliminar campo">🗑</button>' : ''}</td>
+        </tr>`
+        )
+        .join('')}</tbody></table>`
+    : '<p class="muted" style="margin:0;">Todavía no hay campos. Carga la plantilla de tu rubro.</p>';
+}
+ciaTabLoaders.ficha = loadCiaFicha;
+
+document.getElementById('cia-ficha-apply')?.addEventListener('click', async () => {
+  const rubro = document.getElementById('cia-ficha-template').value;
+  const st = document.getElementById('cia-ficha-status');
+  if (!(await confirmDialog(`¿Cargar la plantilla "${RUBRO_LABEL[rubro]}"? Se agregan sus campos (los que ya existan no se duplican) y la IA empezará a llenarlos.`))) return;
+  st.textContent = 'Cargando…';
+  st.className = 'settings-status';
+  const { data, error } = await supabase.rpc('apply_rubro_template', { p_rubro: rubro });
+  if (error) {
+    st.textContent = `Error: ${error.message}`;
+    st.className = 'settings-status err';
+    return;
+  }
+  st.textContent = `Listo ✓ ${data} campos nuevos`;
+  st.className = 'settings-status ok';
+  await loadCiaFicha();
+});
+
+const ciaFichaFields = document.getElementById('cia-ficha-fields');
+ciaFichaFields?.addEventListener('change', async (ev) => {
+  const input = ev.target.closest('[data-cf-field]');
+  const tr = ev.target.closest('[data-cf]');
+  if (!input || !tr) return;
+  const field = input.dataset.cfField;
+  const value = input.type === 'checkbox' ? input.checked : input.value.trim() || null;
+  const { error } = await supabase.from('custom_fields').update({ [field]: value }).eq('id', tr.dataset.cf);
+  if (error) return notify(`No se pudo guardar: ${error.message}`);
+  const f = state.customFields.find((x) => x.id === tr.dataset.cf);
+  if (f) f[field] = value;
+  toast('Guardado', 'ok');
+});
+ciaFichaFields?.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('[data-cf-act]');
+  const tr = ev.target.closest('[data-cf]');
+  if (!btn || !tr) return;
+  const i = state.customFields.findIndex((f) => f.id === tr.dataset.cf);
+  const act = btn.dataset.cfAct;
+  if (act === 'delete') {
+    const f = state.customFields[i];
+    if (!(await confirmDialog(`¿Eliminar el campo "${f.name}"? Los valores que ya tengan los leads dejan de mostrarse.`))) return;
+    const { error } = await supabase.from('custom_fields').delete().eq('id', f.id);
+    if (error) return notify(`No se pudo eliminar: ${error.message}`);
+    return loadCiaFicha();
+  }
+  const j = act === 'up' ? i - 1 : i + 1;
+  if (j < 0 || j >= state.customFields.length) return;
+  const list = [...state.customFields];
+  [list[i], list[j]] = [list[j], list[i]];
+  const results = await Promise.all(list.map((f, k) => supabase.from('custom_fields').update({ position: (k + 1) * 10 }).eq('id', f.id)));
+  const failed = results.find((r) => r.error);
+  if (failed) notify(`No se pudo reordenar: ${failed.error.message}`);
+  await loadCiaFicha();
+});
+
+
+// Resumen corto de la ficha para la Agenda: datos del rubro + siguiente acción.
+function agFichaSnippet(r) {
+  const values = r.custom_field_values ?? {};
+  const chips = state.customFields
+    .filter((f) => values[f.id] !== undefined && values[f.id] !== null && values[f.id] !== '')
+    .slice(0, 4)
+    .map((f) => `<span class="ag-chip">${escapeHtml(fichaValue(f, values[f.id], values))}</span>`)
+    .join(' ');
+  const next = r.memoria?.proxima_accion;
+  if (!chips && !next) return '';
+  return `<div class="ag-ficha">${chips ? `<div class="ag-ficha-chips">${chips}</div>` : ''}${next ? `<div class="ag-why"><span>➡️</span><div><b>Siguiente acción:</b> ${escapeHtml(next)}</div></div>` : ''}</div>`;
 }

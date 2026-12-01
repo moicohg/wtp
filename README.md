@@ -267,6 +267,15 @@ Migración `20261201100000_piloto_y_atencion_humana.sql`.
 - **Estados**: Cotizado (automático cuando `memoria.enviado.cotizacion` pasa a true), Negociación (automático al derivar por separación/negociación) y Lote separado (manual). `etapa_rango()` asegura que los movimientos automáticos solo avancen. Lote separado no entra al seguimiento por silencio.
 - Las cotizaciones salen del prompt comercial; para detalles la IA ofrece una llamada (no hay motor de cotizaciones).
 
+### Ficha del prospecto por rubro
+
+Migración `20261201500000_ficha_por_rubro.sql`. La ficha sirve para cualquier negocio:
+
+- **Núcleo universal** (código): nombre, presupuesto, temperatura, intención, estado, cita, canal de confirmación, material enviado (`memoria.enviado`, claves libres: ubicacion, video, brochure…) y siguiente acción (`memoria.proxima_accion`).
+- **Campos del rubro** = `custom_fields` de la empresa, ahora con `key`, `category`, `position`, `ai_fill` e `ai_hint`. La IA (Fase 1) recibe los campos `ai_fill` y devuelve `campos` por clave; `sanitizeCampos` valida tipo y opciones y `prospectUpdates` los guarda en `custom_field_values` (por id) con su origen en `prospects.custom_field_meta` (`ia` / `asesor`). Lo confirmado por un asesor la IA no lo cambia.
+- **Plantillas** (`rubro_template`): `lotes` (14 campos), `inmobiliaria`, `autos`, `educacion`, `salud`, `servicios`. Se cargan desde Centro IA › Ficha (`apply_rubro_template`, admin; no duplica por `key`) y quedan en `organizations.rubro`. Zeben Inmobiliaria arranca con `lotes`.
+- Se muestra en el chat (sección "Ficha del prospecto", con origen IA/✓ asesor), en la Agenda (datos clave y siguiente acción), en la exportación CSV (una columna por campo) y en el resumen que recibe el asesor por WhatsApp (`lead-summary`).
+
 ### Centro IA, scoring y métricas de la IA
 
 Sección **Centro IA** (permiso `config.ai_settings`), con pestañas:

@@ -37,10 +37,21 @@ interface Lead {
   handled_by_agent_id: string | null;
 }
 
-async function summarize(prospectId: string): Promise<{ lead: Lead; summary: string } | null> {
+// Campos del rubro de la empresa (ficha del prospecto, migración 20261201500000).
+async function fichaFields(orgId: string): Promise<{ id: string; name: string }[]> {
+  const { data } = await admin.from('custom_fields').select('id, name').eq('organization_id', orgId).order('position');
+  return data ?? [];
+}
+function fichaLines(fields: { id: string; name: string }[], values: Record<string, unknown>): string[] {
+  return fields
+    .filter((f) => values[f.id] !== undefined && values[f.id] !== null && values[f.id] !== '')
+    .map((f) => `${f.name}: ${Array.isArray(values[f.id]) ? (values[f.id] as unknown[]).join(', ') : String(values[f.id])}`);
+}
+
+async function summarize(prospectId: string): Promise<{ lead: Lead; summary: string; ficha: string[]; next: string | null } | null> {
   const { data: lead } = await admin
     .from('prospects')
-    .select('id, organization_id, vendor_id, nombre, phone, handled_by_agent_id, tipo_operacion, zona, presupuesto, presupuesto_moneda, tipo_inmueble, horizonte_meses, score, label, notas')
+    .select('id, organization_id, vendor_id, nombre, phone, handled_by_agent_id, tipo_operacion, zona, presupuesto, presupuesto_moneda, tipo_inmueble, horizonte_meses, score, label, notas, memoria, custom_field_values')
     .eq('id', prospectId)
     .maybeSingle();
   if (!lead) return null;
@@ -52,6 +63,8 @@ async function summarize(prospectId: string): Promise<{ lead: Lead; summary: str
     .maybeSingle();
   if (!vendor?.ai_api_key) throw new HttpError(409, 'El canal de este lead no tiene IA configurada');
   if (!aiAllowed(await getOrgUsage(admin, lead.organization_id))) throw new HttpError(409, 'Se agotó el cupo de IA del plan');
+
+  const fields = await fichaFields(lead.organization_id);
 
   const { data: rows } = await admin
     .from('messages')
@@ -73,6 +86,7 @@ async function summarize(prospectId: string): Promise<{ lead: Lead; summary: str
     lead.tipo_inmueble && `inmueble: ${lead.tipo_inmueble}`,
     lead.horizonte_meses && `plazo: ${lead.horizonte_meses} meses`,
     lead.notas && `notas del asesor: ${lead.notas}`,
+    ...fichaLines(fields, lead.custom_field_values ?? {}),
   ].filter(Boolean).join('; ');
 
   const text = (await askAI(vendor, SYSTEM, `${known ? `Datos ya capturados: ${known}\n\n` : ''}Conversación:\n${chat}`, 450)).trim();
@@ -82,7 +96,7 @@ async function summarize(prospectId: string): Promise<{ lead: Lead; summary: str
     .from('prospects')
     .update({ resumen_ia: text.slice(0, 2000), resumen_ia_at: new Date().toISOString() })
     .eq('id', prospectId);
-  return { lead: lead as Lead, summary: text };
+  return { lead: lead as Lead, summary: text, ficha: fichaLines(fields, lead.custom_field_values ?? {}), next: (lead.memoria as { proxima_accion?: string } | null)?.proxima_accion ?? null };
 }
 
 // Envía desde un canal QR conectado de la empresa (primero el del lead). Meta no sirve fuera de 24 h.
@@ -112,7 +126,7 @@ async function sendToAgent(lead: Lead, phone: string, text: string): Promise<boo
   return false;
 }
 
-async function notifyAgent(lead: Lead, motivo: string, summary: string) {
+async function notifyAgent(lead: Lead, motivo: string, summary: string, ficha: string[] = [], next: string | null = null) {
   const { data: settings } = await admin
     .from('followup_settings')
     .select('resumen_whatsapp')
@@ -128,7 +142,9 @@ async function notifyAgent(lead: Lead, motivo: string, summary: string) {
   if (!phone) return;
 
   const name = lead.nombre || lead.phone;
-  const text = `📋 *Resumen del lead*\n${name} (${lead.phone}) ${MOTIVO_LABEL[motivo] ?? ''} en el canal ${vendor?.name ?? ''}.\n\n${summary}`;
+  const fichaTxt = ficha.length ? `\n\n🗂 *Ficha*\n${ficha.map((l) => `• ${l}`).join('\n')}` : '';
+  const nextTxt = next ? `\n\n➡️ *Siguiente acción:* ${next}` : '';
+  const text = `📋 *Resumen del lead*\n${name} (${lead.phone}) ${MOTIVO_LABEL[motivo] ?? ''} en el canal ${vendor?.name ?? ''}.\n\n${summary}${fichaTxt}${nextTxt}`;
   await sendToAgent(lead, phone, text);
 }
 
@@ -148,7 +164,7 @@ async function runCron(): Promise<Response> {
         result.skipped++;
         continue;
       }
-      await notifyAgent(out.lead, row.motivo, out.summary);
+      await notifyAgent(out.lead, row.motivo, out.summary, out.ficha, out.next);
       result.done++;
     } catch (e) {
       if (e instanceof HttpError && e.status === 409) result.skipped++;

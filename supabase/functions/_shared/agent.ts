@@ -46,6 +46,19 @@ export interface AgentProspect {
   memoria?: Memoria | null;
   memoria_resumen?: string | null;
   notas?: string | null;
+  custom_field_values?: Record<string, unknown> | null;
+  custom_field_meta?: Record<string, { origen?: string; at?: string }> | null;
+}
+
+// Campo del negocio que llena la IA (custom_fields con ai_fill; migración 20261201500000).
+export interface FichaField {
+  id: string;
+  key: string;
+  name: string;
+  field_type: string;
+  category: string | null;
+  ai_hint: string | null;
+  options: string[] | null;
 }
 
 export interface ChatMsg {
@@ -82,6 +95,7 @@ export interface AgentResult {
   usage: { in: number; out: number };
   latencyMs: number;
   handoff: { motivo: string; negociacion: boolean } | null; // derivar a un asesor humano
+  campos: Record<string, unknown>; // valores de los campos del negocio, por key, ya validados
   systemPrompt: string; // para el laboratorio
 }
 
@@ -144,11 +158,12 @@ FORMATO DE SALIDA (obligatorio): responde SOLO con un objeto JSON, sin texto fue
     "proxima_accion": "<qué debe pasar después (tú o el asesor)>",
     "cita": { "tipo": null, "fecha": null, "hora": null, "movilidad": null, "punto_recojo": null, "asistentes": null, "canal_confirmacion": null },
     "interes": { "proyecto": null, "etapa_proyecto": null, "metraje": null, "modalidad_pago": null, "lote": null },
-    "enviado": { "ubicacion": false, "video": false, "cotizacion": false, "documentos": false }
+    "enviado": { "<material que envías en ESTE mensaje, clave corta: ubicacion, video, brochure, fotos, cotizacion, documentos, temario…>": true }
   }
 }
 - Pon null en lo que no sepas. Un null NO borra lo que ya está en la ficha; solo escribe datos que el cliente dijo o confirmó.
-- En "enviado" marca true solo lo que envías en ESTE mensaje.
+- En "enviado" marca true solo el material que envías en ESTE mensaje (link, video, archivo, cotización), con una clave corta en minúsculas.
+- Si abajo hay CAMPOS DEL NEGOCIO, agrega "campos": { "<clave>": <valor> } con los que puedas llenar en este turno. Los montos cotizados van EXACTAMENTE como los escribiste al cliente. Respeta las opciones de cada campo.
 - Si las instrucciones comerciales piden otros campos JSON (score, label, conversation_step, evasive_count), inclúyelos en el mismo objeto.`;
 
 // ── Utilidades ───────────────────────────────────────────────────────────────
@@ -222,6 +237,7 @@ export function mergeMemoria(prev: Memoria | null | undefined, patch: unknown): 
   if (!patch || typeof patch !== 'object') return out;
   for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
     if (v === null || v === undefined || v === '') continue;
+    if (k === 'campos') continue; // los campos del negocio van a custom_field_values, no a la memoria
     if (k === 'enviado' && typeof v === 'object') {
       const env = { ...((out.enviado as Record<string, boolean>) ?? {}) };
       for (const [ek, ev] of Object.entries(v as Record<string, unknown>)) if (ev === true) env[ek] = true;
@@ -251,6 +267,60 @@ const FIELD_LABELS: [keyof AgentProspect, string][] = [
   ['es_decisor', 'Decide la compra'],
   ['etapa', 'Etapa en el CRM'],
 ];
+
+function fichaBlock(ficha: FichaField[], p: AgentProspect): string {
+  if (!ficha.length) return '';
+  const values = p.custom_field_values ?? {};
+  const meta = p.custom_field_meta ?? {};
+  const lines = ficha.map((f) => {
+    const v = values[f.id];
+    const has = v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length);
+    const opts = f.options?.length ? `; opciones: ${f.options.join(' | ')}` : '';
+    const state = has ? ` → actual: ${Array.isArray(v) ? v.join(', ') : String(v)}${meta[f.id]?.origen === 'asesor' ? ' (CONFIRMADO por un asesor: no lo cambies)' : ''}` : '';
+    return `- ${f.key} (${f.name}, ${f.field_type}${opts}): ${f.ai_hint ?? ''}${state}`;
+  });
+  return `CAMPOS DEL NEGOCIO (llénalos en "campos" con estas claves):\n${lines.join('\n')}`;
+}
+
+// Valida lo que devolvió la IA: claves conocidas, tipo correcto, opciones válidas y sin pisar lo confirmado.
+function sanitizeCampos(raw: unknown, ficha: FichaField[], meta: Record<string, { origen?: string }>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const norm = (x: string) => x.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  for (const f of ficha) {
+    if (meta[f.id]?.origen === 'asesor') continue;
+    const v = (raw as Record<string, unknown>)[f.key];
+    if (v === null || v === undefined || v === '' || (typeof v === 'string' && norm(v) === 'null')) continue;
+    if (f.field_type === 'number') {
+      const n = typeof v === 'number' ? v : Number(String(v).replace(/[^0-9.,-]/g, '').replace(/,(?=\d{3}\b)/g, '').replace(',', '.'));
+      if (Number.isFinite(n)) out[f.key] = n;
+    } else if (f.field_type === 'select') {
+      const match = (f.options ?? []).find((o) => norm(o) === norm(String(v)));
+      if (match) out[f.key] = match;
+    } else if (f.field_type === 'multiselect') {
+      const arr = (Array.isArray(v) ? v : String(v).split(',')).map((x) => (f.options ?? []).find((o) => norm(o) === norm(String(x)))).filter(Boolean);
+      if (arr.length) out[f.key] = [...new Set(arr)];
+    } else if (f.field_type === 'checkbox') {
+      if (typeof v === 'boolean') out[f.key] = v;
+      else if (/^(s[ií]|true|1)$/i.test(String(v))) out[f.key] = true;
+    } else {
+      out[f.key] = String(v).trim().slice(0, 300);
+    }
+  }
+  return out;
+}
+
+// Campos que la IA llena en la empresa (vacío si la empresa no configuró ninguno).
+export async function loadFichaFields(supabase: SupabaseClient, organizationId: string): Promise<FichaField[]> {
+  const { data } = await supabase
+    .from('custom_fields')
+    .select('id, key, name, field_type, category, ai_hint, options')
+    .eq('organization_id', organizationId)
+    .eq('ai_fill', true)
+    .not('key', 'is', null)
+    .order('position');
+  return (data ?? []) as FichaField[];
+}
 
 function buildLeadCard(p: AgentProspect, recent: ChatMsg[]): string {
   const known = FIELD_LABELS.filter(([k]) => p[k] !== null && p[k] !== undefined && p[k] !== '')
@@ -350,6 +420,7 @@ export async function runAgentTurn(opts: {
   userText: string; // mensaje actual (o ráfaga unida)
   defaultPrompt: string;
   extraContext?: string;
+  ficha?: FichaField[];
 }): Promise<AgentResult> {
   const { vendor, prospect, userText } = opts;
   const recent = opts.recent
@@ -368,6 +439,7 @@ export async function runAgentTurn(opts: {
     (vendor.system_prompt ?? opts.defaultPrompt).trim(),
     TECH_LAYER,
     buildLeadCard({ ...prospect, memoria: baseMem }, recent),
+    fichaBlock(opts.ficha ?? [], prospect),
     opts.extraContext ?? '',
   ]
     .filter(Boolean)
@@ -424,6 +496,7 @@ export async function runAgentTurn(opts: {
     usage,
     latencyMs: Date.now() - started,
     handoff: detectHandoff(userText),
+    campos: sanitizeCampos(parsed?.campos, opts.ficha ?? [], prospect.custom_field_meta ?? {}),
     systemPrompt: system,
   };
 }
@@ -432,7 +505,7 @@ export async function runAgentTurn(opts: {
 const AUTO_STAGES = new Set(['', 'nuevo', 'frio', 'tibio', 'caliente', 'calificado', 'cotizado', 'cita_agendada', 'seguimiento', 'nutricion']);
 
 // Columnas de prospects a actualizar con lo que extrajo la IA. Nunca pisa un dato con vacío.
-export function prospectUpdates(prev: AgentProspect, r: AgentResult): Record<string, unknown> {
+export function prospectUpdates(prev: AgentProspect, r: AgentResult, ficha: FichaField[] = []): Record<string, unknown> {
   const u: Record<string, unknown> = { memoria: r.memoria };
   if (r.conversation_step) u.conversation_step = r.conversation_step;
   if (r.evasive_count !== null) u.evasive_count = r.evasive_count;
@@ -454,6 +527,26 @@ export function prospectUpdates(prev: AgentProspect, r: AgentResult): Record<str
   if (typeof e.horizonte_meses === 'number' && e.horizonte_meses >= 0) u.horizonte_meses = Math.round(e.horizonte_meses);
   if (typeof e.tiene_fondos === 'boolean') u.tiene_fondos = e.tiene_fondos;
   if (typeof e.es_decisor === 'boolean') u.es_decisor = e.es_decisor;
+  // Campos del negocio: se suman a custom_field_values (por id) y se marca que los llenó la IA.
+  const keys = Object.keys(r.campos ?? {});
+  if (keys.length) {
+    const values: Record<string, unknown> = { ...(prev.custom_field_values ?? {}) };
+    const meta: Record<string, unknown> = { ...(prev.custom_field_meta ?? {}) };
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const f of ficha) {
+      if (!(f.key in r.campos)) continue;
+      const v = r.campos[f.key];
+      if (JSON.stringify(values[f.id]) === JSON.stringify(v)) continue;
+      values[f.id] = v;
+      meta[f.id] = { origen: 'ia', at: now };
+      changed = true;
+    }
+    if (changed) {
+      u.custom_field_values = values;
+      u.custom_field_meta = meta;
+    }
+  }
   // Derivación a un asesor: la IA se pausa (las horas las fija el webhook), se avisa y, si es
   // separación o negociación, el lead avanza a Negociación (solo desde etapas automáticas).
   if (r.handoff) {

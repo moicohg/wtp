@@ -729,6 +729,7 @@
           <button type="button" class="cia-tab" data-cia-tab="auditoria">📊 Auditoría</button>
           <button type="button" class="cia-tab" data-cia-tab="prompts">📝 Prompts</button>
           <button type="button" class="cia-tab" data-cia-tab="scoring">🎯 Scoring</button>
+          <button type="button" class="cia-tab" data-cia-tab="ficha">🗂 Ficha</button>
         </div>
 
         <div class="cia-panel" data-cia-panel="lab">
@@ -830,6 +831,31 @@
               <button type="button" class="btn btn-ghost" id="cia-score-apply" title="Recalcula todos los leads con esta configuración">Aplicar a todos los leads</button>
               <button type="button" class="btn btn-primary" id="cia-score-save">Guardar</button>
             </div>
+          </div>
+        </div>
+
+        <div class="cia-panel" data-cia-panel="ficha" hidden>
+          <div class="avail-config-card">
+            <div class="avail-config-card-row">
+              <div class="avail-config-card-icon">🗂</div>
+              <div class="avail-config-card-text">
+                <strong>Ficha del prospecto <span id="cia-ficha-rubro" class="status-pill">Sin rubro</span></strong>
+                <p class="muted">La ficha tiene una parte común a cualquier negocio (nombre, intención, cita, material enviado, siguiente acción) y los campos de tu rubro, que la IA llena sola con lo que conversa. Carga una plantilla y ajústala: puedes cambiar categoría, instrucción para la IA y orden, o crear campos nuevos desde un chat (Campos personalizados › ＋ Agregar).</p>
+              </div>
+            </div>
+            <div class="cia-audit-filters" data-admin-only>
+              <select id="cia-ficha-template" aria-label="Plantilla">
+                <option value="lotes">Terrenos y lotes</option>
+                <option value="inmobiliaria">Inmobiliaria (casas y departamentos)</option>
+                <option value="autos">Autos</option>
+                <option value="educacion">Educación y cursos</option>
+                <option value="salud">Salud y estética</option>
+                <option value="servicios">Servicios en general</option>
+              </select>
+              <button type="button" class="btn btn-ghost" id="cia-ficha-apply">Cargar plantilla</button>
+              <span id="cia-ficha-status" class="settings-status"></span>
+            </div>
+            <div id="cia-ficha-fields" class="cia-ficha-fields"></div>
           </div>
         </div>
       </section>
@@ -1181,6 +1207,13 @@
                 </div>
 
                 <div class="ci-sections">
+                  <details class="ci-section" open>
+                    <summary><span class="ci-drag">⠿</span> Ficha del prospecto <span class="ci-chevron">▾</span></summary>
+                    <div class="ci-section-body">
+                      <div id="ci-ficha" class="ficha"></div>
+                    </div>
+                  </details>
+
                   <details class="ci-section" open>
                     <summary><span class="ci-drag">⠿</span> Resumen IA <span class="ci-chevron">▾</span></summary>
                     <div class="ci-section-body">

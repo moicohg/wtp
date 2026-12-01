@@ -1,5 +1,5 @@
 import { admin, getCaller, handleError, HttpError, json, preflight } from '../_shared/auth.ts';
-import { type ChatMsg, type Memoria, logRun, runAgentTurn } from '../_shared/agent.ts';
+import { type ChatMsg, type Memoria, loadFichaFields, logRun, runAgentTurn } from '../_shared/agent.ts';
 
 // Laboratorio de la IA (Fase 1): simula un turno del bot de un canal con su prompt y su clave reales,
 // sin enviar nada por WhatsApp y sin tocar leads reales. Solo administradores de la empresa.
@@ -35,16 +35,20 @@ Deno.serve(async (req) => {
     const history: ChatMsg[] = (Array.isArray(body.history) ? body.history : [])
       .filter((m: ChatMsg) => (m?.role === 'user' || m?.role === 'assistant') && typeof m.content === 'string')
       .slice(-60);
+    // Campos del rubro de la empresa: el laboratorio los maneja por clave (body.campos) y aquí se pasan a id.
+    const ficha = await loadFichaFields(admin, vendor.organization_id);
+    const camposIn = body.campos && typeof body.campos === 'object' ? (body.campos as Record<string, unknown>) : {};
     const prospect = {
       ...(body.prospect && typeof body.prospect === 'object' ? body.prospect : {}),
       memoria: (body.memoria && typeof body.memoria === 'object' ? body.memoria : {}) as Memoria,
+      custom_field_values: Object.fromEntries(ficha.filter((f) => f.key in camposIn).map((f) => [f.id, camposIn[f.key]])),
     };
 
     // Prompt alternativo para comparar versiones: solo en esta prueba, no se guarda en el canal.
     const override = typeof body.prompt_override === 'string' ? body.prompt_override.trim().slice(0, 60000) : '';
     if (override) vendor.system_prompt = override;
 
-    const result = await runAgentTurn({ vendor, prospect, recent: history, userText: message, defaultPrompt: FALLBACK_PROMPT });
+    const result = await runAgentTurn({ vendor, prospect, recent: history, userText: message, defaultPrompt: FALLBACK_PROMPT, ficha });
     await logRun(admin, {
       organization_id: vendor.organization_id,
       vendor_id: vendor.id,
@@ -64,6 +68,8 @@ Deno.serve(async (req) => {
       loop_detected: result.loopDetected,
       blocked: result.blocked,
       handoff: result.handoff,
+      campos: { ...camposIn, ...result.campos },
+      ficha: ficha.map((f) => ({ key: f.key, name: f.name, category: f.category })),
       usage: result.usage,
       latency_ms: result.latencyMs,
       context: techStart >= 0 ? result.systemPrompt.slice(techStart) : result.systemPrompt.slice(-6000),
