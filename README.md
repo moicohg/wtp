@@ -7,7 +7,8 @@ CRM multi-empresa (SaaS) para vender por WhatsApp. Un bot de IA atiende y califi
 - **Canales de WhatsApp**: dos formas de conectar un número.
   - **Simple (QR)**: Evolution API self-hosted. El vendedor escanea un QR desde el panel.
   - **Profesional (Meta oficial)**: WhatsApp Business Cloud API, con token manual o "Continuar con Facebook" (Embedded Signup).
-- **IA**: cada canal elige su proveedor (Anthropic, OpenAI o Google) con su propia API key. La IA responde, califica, detecta citas y, en canales QR, entiende notas de voz e imágenes.
+- **IA**: cada canal elige su proveedor (Anthropic, OpenAI o Google) con su propia API key y su propio prompt. La IA responde con memoria por lead, califica, llena la ficha del negocio, detecta citas, deriva a un asesor cuando corresponde y, en canales QR, entiende notas de voz e imágenes. Se prueba y audita desde el **Centro IA**.
+- **Seguimiento**: cadencias, seguimiento automático por silencio, tareas para el asesor, recordatorios de citas, fichas con links rastreados y lead scoring por señales de compra.
 
 Repositorio: https://github.com/moicohg/wtp
 
@@ -25,23 +26,29 @@ Repositorio: https://github.com/moicohg/wtp
                                               │   2. guarda el mensaje (y el adjunto en chat-media)
                                               │   3. revisa topes del plan (IA, almacenamiento, vencimiento)
                                               │   4. entiende audio/imagen, llama a la IA del canal
-                                              │   5. guarda respuesta + score/label y propone citas
+                                              │      (_shared/agent.ts: memoria, ficha, antibucle)
+                                              │   5. guarda respuesta + score/label/ficha y propone citas
                                               │   6. responde por WhatsApp
                                               ▼
                                      Postgres (Supabase)
                                      organizations · profiles · vendors · agents
-                                     prospects · messages · appointments · roles …
+                                     prospects · messages · appointments · tasks
+                                     automations · pipeline_stages · ai_runs …
                                               ▲                         ▲
-                                              │  Realtime + PostgREST   │ pg_cron ──▶ purge-media (diario)
-                                              ▲                         ▲  y lead-alerts (cada minuto)
-                                              │  (RLS por empresa)
+                                              │  Realtime + PostgREST   │ pg_cron ──▶ lead-alerts (cada minuto)
+                                              │  (RLS por empresa)      │             lead-summary (cada 2 min)
+                                              │                         │             automation-runner (cada 5 min)
+                                              │                         │             purge-media · metrics-alerts (diarios)
                         dashboard/ (Vercel) ──┤
                         login con Supabase Auth
                                               │
                                               └──▶ evolution-connect · send-message · admin-users
-                                                   update-vendor-ai · meta-exchange
-                                                   product-autocomplete · catalog-analyze-prompt
+                                                   update-vendor-ai · meta-exchange · ai-lab
+                                                   lead-summary · product-autocomplete
+                                                   catalog-analyze-prompt
                                                    (exigen sesión + permiso)
+
+ Lead en WhatsApp ──abre /l/<code>──▶ Vercel ──▶ track-link (pública) ──302──▶ ficha del producto
 ```
 
 ---
@@ -52,7 +59,7 @@ Repositorio: https://github.com/moicohg/wtp
 wtp/
 ├── dashboard/                  Panel web (se sirve tal cual, sin build)
 │   ├── index.html              Todas las vistas, modales y la pantalla de login
-│   ├── app.js                  Lógica completa del panel (~6.900 líneas)
+│   ├── app.js                  Lógica completa del panel (~9.800 líneas)
 │   ├── style.css               Estilos (el acabado con degradados de Canales, Dashboard, Leads y Agenda va al final, acotado por `#view-…` para no afectar otras vistas)
 │   └── privacidad.html · terminos.html · eliminar-datos.html   Páginas públicas que exige Meta
 ├── supabase/
@@ -66,7 +73,11 @@ wtp/
 │   │   │   ├── appointments.ts  Detección de citas con la IA del canal
 │   │   │   ├── burst.ts         Agrupar mensajes en ráfaga antes de que responda la IA
 │   │   │   ├── sections.ts      Secciones opcionales que se pueden habilitar por empresa (espejo de app.js)
-│   │   │   └── media-ai.ts      Transcribir notas de voz y describir imágenes
+│   │   │   ├── media-ai.ts      Transcribir notas de voz y describir imágenes
+│   │   │   ├── agent.ts         IA Fase 1: memoria, capa técnica JSON, ficha del canal, antibucle, derivación
+│   │   │   ├── legacy-ai.ts     Lógica de IA anterior (canales sin "IA mejorada")
+│   │   │   ├── ai-health.ts     Clasifica errores del proveedor de IA y avisa una vez por caída
+│   │   │   └── origin.ts        Detecta leads que llegan desde un anuncio (origen facebook_ads)
 │   │   ├── whatsapp-handler/    Webhook Evolution API → IA (texto, adjuntos, estado de la sesión)
 │   │   ├── meta-webhook/        Webhook Meta Cloud API → IA
 │   │   ├── evolution-connect/   Crear/reconectar/borrar canales QR (instancia + QR)
@@ -78,10 +89,13 @@ wtp/
 │   │   ├── automation-runner/   Envía los pasos de las cadencias a los leads inscritos (lo llama pg_cron cada 5 min)
 │   │   ├── lead-alerts/         Avisos de lead calificado sin respuesta (lo llama pg_cron cada minuto)
 │   │   ├── metrics-alerts/      Resumen diario/semanal de métricas por WhatsApp (lo llama pg_cron a las 08:05 Lima)
+│   │   ├── lead-summary/        Resumen IA del lead para el asesor (pg_cron cada 2 min y botón en la ficha)
+│   │   ├── track-link/          Registra la visita a una ficha con seguimiento y redirige (pública)
+│   │   ├── ai-lab/              Laboratorio del Centro IA: simula un turno sin enviar WhatsApp
 │   │   ├── product-autocomplete/    Generar catálogo de productos con IA
 │   │   └── catalog-analyze-prompt/  Detectar productos en el system prompt
-│   └── migrations/             Esquema completo (33 archivos), en orden cronológico
-├── .claude/skills/             deploy · qa · esquema (ver más abajo)
+│   └── migrations/             Esquema completo (54 archivos), en orden cronológico
+├── .claude/skills/             Skills de proyecto (ver más abajo)
 ├── .env.example                Secrets de las Edge Functions
 └── vercel.json                 outputDirectory = dashboard
 ```
@@ -101,7 +115,8 @@ wtp/
 | Catálogo IA | Archivos que la IA puede mencionar, asignados a uno o más canales | `config.products` |
 | Leads | Prospectos por canal con KPIs y drawer de detalle, en tres vistas que se eligen arriba a la derecha: **Tabla**, **Lista** y **Kanban** (columnas por etapa; arrastrar una tarjeta cambia la etapa del lead). Se recuerda la vista elegida. El botón **Exportar** descarga un CSV (abre en Excel o Google Sheets) de este canal o de todos, y de todas las etapas o solo las elegidas | `leads.view` |
 | Automatización | Cadencias multi-día (plantilla, pasos, audiencia). Se pueden inscribir leads desde el chat (⚡) y el motor envía los pasos (ver [Cadencias](#cadencias)) | `messaging.manage_automations` |
-| Métricas | Embudo Leads → Venta con registro diario automático, vista diaria/semanal/mensual, metas, inversión y alertas (ver [Métricas](#métricas)) | `metrics.view` |
+| Métricas | Embudo Leads → Venta con registro diario automático, vista diaria/semanal/mensual, metas, inversión, alertas y rendimiento de la IA (ver [Métricas](#métricas)) | `metrics.view` |
+| Centro IA | Laboratorio, Auditoría, Prompts (versiones), Scoring y Ficha por rubro/canal (ver [Centro IA](#centro-ia-scoring-y-métricas-de-la-ia)) | `config.ai_settings` |
 | Disponibilidad | Estado en tiempo real de cada vendedor, historial y config de reparto de leads y alertas (ver [Reparto de leads y alertas](#reparto-de-leads-y-alertas)) | todos |
 | Configuración | Usuarios de la empresa y Roles con permisos | `users.manage_users` / `users.manage_roles` |
 | Empresas | Crear empresas, fijar su plan (límites y vencimiento), activarlas y ver su consumo | solo super-admin |
@@ -251,7 +266,7 @@ Migración `20261201000000_memoria_ia.sql` y módulo `supabase/functions/_shared
 
 - **Historial**: los últimos 30 mensajes en orden (antes se cargaban los 20 más viejos y la IA perdía lo reciente) + `prospects.memoria_resumen`, un resumen acumulado de los mensajes que quedan fuera de esa ventana (`refreshSummary`, cada 10 mensajes viejos nuevos).
 - **Memoria** (`prospects.memoria`, jsonb): intención, modo (`normal` / `agendamiento` / `cita_registrada`), última pregunta, dato pendiente, próxima acción, datos de la cita, interés y qué se envió. La IA la actualiza en cada turno y `mergeMemoria` la fusiona sin borrar datos (un null nunca borra; `enviado` solo pasa a true). Pedir una cita activa el modo agendamiento aunque la IA lo olvide; registrar una cita lo cierra.
-- **Contexto**: prompt comercial del canal (sin cambios) + capa técnica fija (respuestas cortas según la última pregunta, no repetir, agendamiento, seguridad, salida JSON con `reply`, `extracted` y `memoria`) + ficha del lead + historial. Con JSON, los datos del lead (nombre, zona, presupuesto…) vuelven a guardarse.
+- **Contexto**: prompt comercial del canal (sin cambios) + capa técnica fija (respuestas cortas según la última pregunta, no repetir, agendamiento, seguridad, salida JSON con `reply`, `extracted`, `memoria` y `campos`) + ficha del lead + historial. Con JSON, los datos del lead (nombre, zona, presupuesto…) vuelven a guardarse. El bloque de la ficha incluye un molde `"campos": {clave: null, …}` con todas las claves del canal, porque sin él algunos modelos omitían los campos; si un modelo anida `campos` dentro de `memoria`, también se acepta. El laboratorio muestra las claves que trajo el JSON (`raw_keys`) para diagnosticar.
 - **Antibucle** (`detectLoop`): si la respuesta repite un mensaje o la pregunta de uno de los últimos 4 mensajes y el cliente no pidió repetir, se regenera una vez con una corrección; si insiste, no se envía y se crea la tarea `revisar_ia`.
 - **Idempotencia**: `messages.external_id` (id de Evolution o wamid de Meta) con índice único por lead: un webhook repetido no se procesa dos veces.
 - **Auditoría** (`ai_runs`): modelo, latencia, tokens, intentos, bucle, bloqueo y error de cada llamada; la ven los admins; se borra a los 90 días.
@@ -373,14 +388,14 @@ Tablas principales (todas en `public`):
 | `agents` | Vendedor humano: nombre, teléfono, rol, estado en tiempo real, prioridad, vencimiento de acceso |
 | `prospects` | Lead. La IA calcula `score`, `label` (CALIFICADO / TIBIO / FRIO / DESCARTADO) y `conversation_step`. El humano edita etapa, etiquetas, perfil, notas, rúbrica y campos personalizados; `snoozed_until` y `attended_at` alimentan Posponer / Atendido. Al guardar la rúbrica, el trigger `apply_calificacion_score()` recalcula `score`/`label`/`prioridad` (≥70 CALIFICADO, 40-69 TIBIO, <40 FRIO) |
 | `messages` | Historial por prospecto (`user` / `assistant`), con `media_url` / `media_type`, `by_ai` (respuesta del bot) y `by_automation` (paso de una cadencia) |
-| `appointments` | Citas (`por_confirmar` / `confirmada` / `completada` / `cancelada`, origen `ia` / `manual`, fecha, cita textual). Tabla hija de `prospects` |
+| `appointments` | Citas (`por_confirmar` / `confirmada` / `completada` / `no_asistio` / `cancelada`, origen `ia` / `manual`, fecha, lugar, cita textual y estado de sus recordatorios). Tabla hija de `prospects` |
 | `roles` | Roles por empresa con array de permisos. "Administrador" es de sistema |
 | `products` | Catálogo de productos |
 | `catalog_files` | Archivos del Catálogo IA asignados a canales |
-| `custom_fields` | Definición de campos personalizados (los valores van en `prospects.custom_field_values`) |
+| `custom_fields` | Campos de la ficha del negocio: `key`, categoría, posición, `ai_fill` / `ai_hint` para la IA y `vendor_ids` (canales donde aplica). Los valores van en `prospects.custom_field_values` y su origen en `custom_field_meta` |
 | `automations` | Definición de automatizaciones y su audiencia |
 | `automation_enrollments` | Leads inscritos en una cadencia (`activa` / `completada` / `cancelada`). Tabla hija de `prospects`; una sola inscripción activa por lead y cadencia. `source`: `manual` (botón ⚡) o `silencio` (seguimiento automático) |
-| `followup_settings` | Seguimiento automático por silencio (activo, días, cadencia) y envío del resumen IA por WhatsApp (una fila por empresa) |
+| `followup_settings` | Una fila por empresa: seguimiento por silencio, resumen IA por WhatsApp, horas de pausa de la IA, recordatorios de citas, fichas con seguimiento y pesos/umbrales del scoring |
 | `pipeline_stages` | Columnas del tablero de leads por empresa (`key` = valor de `prospects.etapa`; `is_system` no se borra) |
 | `tracked_links` / `link_clicks` | Fichas con seguimiento por lead y cada visita registrada |
 | `ai_runs` | Auditoría de cada llamada a la IA (tokens, latencia, bucles, errores), 90 días |
@@ -483,10 +498,12 @@ pg_cron está activo (la migración `20260925000000_limites_ia_archivos.sql` cre
 |---|---|---|
 | `purge-chat-media` | todos los días 08:00 UTC | `net.http_post` a `purge-media` con `x-cron-secret` (leído de Vault en cada ejecución) |
 | `lead-alerts` | cada minuto | Igual, hacia `lead-alerts` (migración `20260929000000_reparto_y_alertas.sql`) |
-| `automation-runner` | cada 5 minutos | Igual, hacia `automation-runner` (migración `20260930300000_motor_cadencias.sql`) |
+| `lead-summary` | cada 2 minutos | Igual, hacia `lead-summary` (migración `20261130100000_tareas_y_resumen_ia.sql`) |
+| `automation-runner` | cada 5 minutos | Igual, hacia `automation-runner` (migración `20260930300000_motor_cadencias.sql`); además procesa el seguimiento por silencio, los recordatorios de citas y el mensaje tras abrir una ficha |
 | `metrics-alerts` | todos los días 13:05 UTC | Igual, hacia `metrics-alerts` (migración `20261014000000_metricas.sql`) |
+| `ai-runs-retention` | todos los días 08:30 UTC | SQL directo: borra `ai_runs` de más de 90 días (migración `20261201000000_memoria_ia.sql`) |
 
-El valor del secreto **no está en el repositorio**: se crea una vez con `select vault.create_secret('<valor>', 'cron_secret')` y el mismo valor va en el secret `CRON_SECRET` de las Edge Functions (`supabase secrets set CRON_SECRET=…`). Sin él, `purge-media` responde 401.
+El valor del secreto **no está en el repositorio**: se crea una vez con `select vault.create_secret('<valor>', 'cron_secret')` y el mismo valor va en el secret `CRON_SECRET` de las Edge Functions (`supabase secrets set CRON_SECRET=…`). Sin él, las funciones llamadas por pg_cron responden 401.
 
 ---
 
@@ -504,7 +521,7 @@ Secrets de las Edge Functions. Configurar con `supabase secrets set --env-file .
 | `DELETE_ORG_PIN` | PIN que exige `admin-users` (acción `delete_organization`, solo super-admin) para eliminar una empresa con todos sus datos |
 | `OPENAI_API_KEY` | `product-autocomplete` y `catalog-analyze-prompt` (clave de la plataforma; la IA de cada canal usa la suya) |
 | `BURST_WAIT_MS` | Opcional. Espera en milisegundos para agrupar mensajes en ráfaga (6000 por defecto; 0 la desactiva) |
-| `CRON_SECRET` | Autentica a pg_cron ante `purge-media`, `lead-alerts`, `automation-runner` y `metrics-alerts` (mismo valor que el secreto `cron_secret` de Vault) |
+| `CRON_SECRET` | Autentica a pg_cron ante `purge-media`, `lead-alerts`, `lead-summary`, `automation-runner` y `metrics-alerts`, y las pruebas internas de `ai-lab` (mismo valor que el secreto `cron_secret` de Vault) |
 
 El panel lleva `SUPABASE_URL` y la clave publicable hardcodeadas al inicio de [dashboard/app.js](dashboard/app.js). Ahí mismo van `META_APP_ID` y `META_CONFIG_ID` (públicos) para el botón "Continuar con Facebook".
 
@@ -554,19 +571,23 @@ supabase db push
 
 **Edge Functions**: desplegar siempre por nombre. Dos reglas:
 
-- [supabase/config.toml](supabase/config.toml) fija el `verify_jwt` de `meta-webhook` y `whatsapp-handler` (y `purge-media`): un despliegue con otro valor rompe la entrega de mensajes.
+- [supabase/config.toml](supabase/config.toml) fija el `verify_jwt` de `meta-webhook` y `whatsapp-handler` (un despliegue con otro valor rompe la entrega de mensajes) y de las funciones que llaman pg_cron o el público (`purge-media`, `lead-alerts`, `automation-runner`, `metrics-alerts`, `lead-summary`, `track-link`, `ai-lab`).
 - El código de `_shared/` se **empaqueta dentro de cada función** al desplegar. Si cambia un archivo compartido, hay que redesplegar **todas** las funciones que lo importan, o seguirán con la versión vieja:
 
 | Archivo compartido | Lo importan |
 |---|---|
-| `auth.ts` | `admin-users`, `evolution-connect`, `send-message`, `update-vendor-ai`, `meta-exchange`, `product-autocomplete`, `catalog-analyze-prompt` |
-| `limits.ts` | `whatsapp-handler`, `meta-webhook` |
-| `appointments.ts` | `whatsapp-handler`, `meta-webhook` |
+| `auth.ts` | `admin-users`, `evolution-connect`, `send-message`, `update-vendor-ai`, `meta-exchange`, `product-autocomplete`, `catalog-analyze-prompt`, `ai-lab`, `lead-summary` |
+| `agent.ts` | `whatsapp-handler`, `meta-webhook`, `ai-lab` |
+| `legacy-ai.ts` | `whatsapp-handler`, `meta-webhook` |
+| `ai-health.ts` | `whatsapp-handler`, `meta-webhook` (y `agent.ts` / `legacy-ai.ts`) |
+| `limits.ts` | `whatsapp-handler`, `meta-webhook`, `lead-summary` |
+| `appointments.ts` | `whatsapp-handler`, `meta-webhook`, `lead-summary` |
 | `media-ai.ts` | `whatsapp-handler` |
 | `burst.ts` | `whatsapp-handler`, `meta-webhook` |
+| `origin.ts` | `whatsapp-handler`, `meta-webhook` |
 | `sections.ts` | `admin-users` |
 | `permissions.ts` | `auth.ts` (así que, si cambia, las mismas funciones que importan `auth.ts`) |
-| `phone.ts` | `admin-users` |
+| `phone.ts` | `admin-users`, `send-message` |
 
 ```bash
 supabase functions deploy whatsapp-handler
@@ -576,13 +597,17 @@ supabase functions deploy whatsapp-handler
 
 ## Skills de Claude Code
 
-En [.claude/skills/](.claude/skills/) hay tres skills de proyecto:
+En [.claude/skills/](.claude/skills/) hay siete skills de proyecto:
 
 | Skill | Cómo se usa | Para qué |
 |---|---|---|
 | `/deploy` | `/deploy frontend`, `/deploy db`, `/deploy functions send-message` | Despliegue guiado con las reglas de arriba. Solo se ejecuta a pedido |
 | `/qa` | `/qa probar el modal de nuevo producto` | Prueba de UI con Playwright contra producción, con datos "QA " y limpieza obligatoria |
 | `/esquema` | se carga solo al tocar migraciones, permisos o funciones | Checklist multi-empresa: `organization_id`, RLS, grants por columna, archivos espejo |
+| `/canal-ia` | se carga al tocar los webhooks, `_shared/` de IA o la config de canales | Mapa del flujo de mensajes y del bot (proveedores, topes, ráfaga, adjuntos, citas, alertas) |
+| `/edge-function` | se carga al crear o tocar `supabase/functions/` | Plantilla: `getCaller`, permisos, `HttpError`, `verify_jwt`, secrets y qué redesplegar |
+| `/panel` | se carga al tocar `dashboard/` | Cómo agregar vistas, secciones del menú, modales y permisos sin framework |
+| `/plan-limites` | se carga al tocar planes, límites o `enabled_sections` | Cómo agregar un tope o módulo contratable de punta a punta |
 
 ---
 
@@ -610,6 +635,10 @@ Construido y en producción:
 - Multi-empresa con Auth, RLS y lockdown del rol `anon`.
 - Reparto de leads por empresa (cada asesor responsable o equipo), agrupación de mensajes en ráfaga y alerta de lead sin respuesta.
 - Plan por empresa: canales, vendedores, respuestas de IA, almacenamiento, vencimiento y borrado de adjuntos a 90 días.
+- IA Fase 1 ("IA mejorada") en todos los canales: memoria por lead, antibucle, idempotencia, derivación a humano y pausa cuando escribe un asesor.
+- Centro IA: laboratorio, auditoría con costo, versiones del prompt, scoring por señales y ficha por rubro y por canal (incluida la plantilla de reclutamiento).
+- Seguimiento: cadencias (salen al responder el lead), seguimiento por silencio y nutrición, tareas y resumen IA, etapas automáticas, recordatorios de citas y fichas con seguimiento.
+- Métricas del embudo y rendimiento de la IA.
 
 Pendiente o solo definido:
 
@@ -617,7 +646,8 @@ Pendiente o solo definido:
 - **Audio en canales Anthropic**: Anthropic no transcribe; esas notas de voz quedan guardadas para una persona.
 - **Cobro automático**: un pago aprobado (Mercado Pago) podría mover `plan_expires_at` +30 días. Hoy se renueva a mano desde Empresas.
 - **Pixel de Meta, Formularios e Importar** (Canales): botones marcados "Próximamente".
-- **Inscripción automática por audiencia**: la cadencia guarda su audiencia (temperatura, etapa, score), pero los leads solo se inscriben a mano desde el chat. Activar una cadencia no escribe a los leads existentes que coincidan.
+- **Lead Ads de Meta** (punto 5 del roadmap ARM): recibir los leads de formularios de anuncios en el CRM.
+- **Inscripción automática por audiencia**: la cadencia guarda su audiencia (temperatura, etapa, score), pero los leads solo se inscriben a mano desde el chat o por el seguimiento por silencio. Activar una cadencia no escribe a los leads existentes que coincidan.
 - **Reasignación y alerta por cambio de etapa**: el reparto solo actúa al crear el lead (no reasigna si el asesor se desconecta) y la alerta "lead entró a la etapa X" (`alert_etapas`) se guarda pero no tiene motor; solo está implementada la alerta por falta de respuesta.
 - **Permisos sin UI que gatear**: `leads.create_contacts`, `messaging.send_broadcasts`, `messaging.view_broadcasts`, `messaging.manage_templates`, `config.migrate_channels`.
 - **Vincular un agente existente a un login**: `admin-users` acepta `agent_id`, pero el panel no ofrece el botón.
