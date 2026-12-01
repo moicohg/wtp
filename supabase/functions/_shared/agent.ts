@@ -96,6 +96,7 @@ export interface AgentResult {
   latencyMs: number;
   handoff: { motivo: string; negociacion: boolean } | null; // derivar a un asesor humano
   campos: Record<string, unknown>; // valores de los campos del negocio, por key, ya validados
+  rawKeys: string[]; // claves que trajo el JSON del modelo (diagnóstico en el laboratorio)
   systemPrompt: string; // para el laboratorio
 }
 
@@ -281,7 +282,7 @@ function fichaBlock(ficha: FichaField[], p: AgentProspect): string {
     const state = has ? ` → actual: ${Array.isArray(v) ? v.join(', ') : String(v)}${meta[f.id]?.origen === 'asesor' ? ' (CONFIRMADO por un asesor: no lo cambies)' : ''}` : '';
     return `- ${f.key} (${f.name}, ${f.field_type}${opts}): ${f.ai_hint ?? ''}${state}`;
   });
-  return `CAMPOS DEL NEGOCIO — USO INTERNO DEL CRM, NO ES INFORMACIÓN PARA EL CLIENTE.\nSirven solo para ANOTAR lo que el cliente dice. Sus valores NO describen lo que ofrece la empresa: nunca los menciones ni los uses para responder. Si el cliente pregunta algo (pagos, condiciones, precios, requisitos) que no está en las instrucciones comerciales, dile que un asesor se lo confirma.\nCampos (llénalos en "campos" con estas claves):\n${lines.join('\n')}`;
+  return `CAMPOS DEL NEGOCIO — USO INTERNO DEL CRM, NO ES INFORMACIÓN PARA EL CLIENTE.\nSirven solo para ANOTAR lo que el cliente dice. Sus valores NO describen lo que ofrece la empresa: nunca los menciones ni los uses para responder. Si el cliente pregunta algo (pagos, condiciones, precios, requisitos) que no está en las instrucciones comerciales, dile que un asesor se lo confirma.\nCampos (llénalos en "campos" con estas claves):\n${lines.join('\n')}\nOBLIGATORIO: tu JSON debe incluir, al mismo nivel que "reply", la clave "campos" con TODAS estas claves (null si aún no sabes el dato):\n"campos": ${JSON.stringify(Object.fromEntries(ficha.map((f) => [f.key, null])))}`;
 }
 
 // Valida lo que devolvió la IA: claves conocidas, tipo correcto, opciones válidas y sin pisar lo confirmado.
@@ -540,7 +541,9 @@ export async function runAgentTurn(opts: {
     usage,
     latencyMs: Date.now() - started,
     handoff: detectHandoff(userText),
-    campos: sanitizeCampos(parsed?.campos, opts.ficha ?? [], prospect.custom_field_meta ?? {}),
+    rawKeys: parsed ? Object.keys(parsed) : [],
+    // Algunos modelos anidan "campos" dentro de "memoria": se aceptan ambos lugares.
+    campos: sanitizeCampos(parsed?.campos ?? (parsed?.memoria as Record<string, unknown> | undefined)?.campos, opts.ficha ?? [], prospect.custom_field_meta ?? {}),
     systemPrompt: system,
   };
 }

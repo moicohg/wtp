@@ -68,6 +68,7 @@ Deno.serve(async (req) => {
       loop_detected: result.loopDetected,
       blocked: result.blocked,
       handoff: result.handoff,
+      raw_keys: result.rawKeys,
       campos: { ...camposIn, ...result.campos },
       ficha: ficha.map((f) => ({ key: f.key, name: f.name, category: f.category })),
       usage: result.usage,
