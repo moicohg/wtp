@@ -3719,7 +3719,7 @@ function renderVendorCards() {
           <span class="cn-channel">${cnAvatar(v.name, v.id)}<span><b>${escapeHtml(v.name)}</b><small>${escapeHtml(v.phone_number ? agFormatPhone(v.phone_number) : '—')}</small></span></span>
           <span><span class="cn-pill ${connected ? 'is-on' : 'is-off'}">${connected ? 'Conectado' : 'Sin conectar'}</span></span>
           <span class="cn-ia-cell">${v.ai_key_set
-            ? `<label class="switch" title="${v.ia_enabled !== false ? 'Apagar la IA en todos los chats de este canal' : 'Encender la IA en este canal'}"><input type="checkbox" data-cn-ia="${v.id}" ${v.ia_enabled !== false ? 'checked' : ''} ${can('config.manage_channels') || can('config.ai_settings') ? '' : 'disabled'} /><span class="switch-track"></span></label>${v.ai_error_kind
+            ? `<label class="switch" title="${v.ia_enabled !== false ? 'Apagar la IA en todos los chats de este canal' : 'Encender la IA en este canal'}"><input type="checkbox" data-cn-ia="${v.id}" ${v.ia_enabled !== false ? 'checked' : ''} ${can('config.manage_channels') || can('config.ai_settings') ? '' : 'disabled'} /><span class="switch-track"></span></label>${cnV2Toggle(v)}${v.ai_error_kind
               ? `<span class="cn-pill is-off" title="${escapeHtml(v.ai_error_detail || '')}">⚠️ ${v.ai_error_kind === 'credits' ? 'Sin saldo' : v.ai_error_kind === 'key' ? 'Clave inválida' : v.ai_error_kind === 'rate' ? 'Límite de uso' : v.ai_error_kind === 'model' ? 'Modelo inválido' : 'IA caída'}</span>`
               : v.ai_last_ok_at ? `<small class="muted" title="Última respuesta correcta de la IA">respondió ${agTimeAgo(v.ai_last_ok_at)}</small>` : ''}`
             : '<span class="cn-pill is-off">Sin configurar</span>'}</span>
@@ -3926,6 +3926,34 @@ cnTableEl.addEventListener('change', async (ev) => {
     notify(`No se pudo cambiar la IA del canal: ${error.message}`);
   } else {
     v.ia_enabled = on;
+  }
+  renderVendorCards();
+});
+// "IA mejorada" (vendors.agente_v2): memoria, antibucle y ficha. Solo el administrador lo cambia.
+function cnV2Toggle(v) {
+  if (!state.me.isAdmin) return v.agente_v2 ? '<span class="cn-pill is-ia" title="Memoria, antibucle y ficha del prospecto">✨ IA mejorada</span>' : '';
+  return `<label class="cn-v2 ${v.agente_v2 ? 'is-on' : ''}" title="IA mejorada: memoria de la conversación, antibucle, ficha del prospecto y derivación a un asesor"><input type="checkbox" data-cn-v2="${v.id}" ${v.agente_v2 ? 'checked' : ''} /> ✨ IA mejorada</label>`;
+}
+cnTableEl.addEventListener('change', async (ev) => {
+  const input = ev.target.closest('input[data-cn-v2]');
+  if (!input) return;
+  ev.stopPropagation();
+  const v = state.vendors.find((x) => x.id === input.dataset.cnV2);
+  if (!v) return;
+  const on = input.checked;
+  const msg = on
+    ? `¿Activar la IA mejorada en "${v.name}"? Desde el próximo mensaje la IA usará memoria, antibucle y la ficha del prospecto. Pruébala antes en Centro IA › Laboratorio.`
+    : `¿Volver a la IA anterior en "${v.name}"? Deja de usar memoria, antibucle y ficha (los datos guardados se conservan).`;
+  if (!(await confirmDialog(msg))) {
+    input.checked = !on;
+    return;
+  }
+  input.disabled = true;
+  const { error } = await supabase.from('vendors').update({ agente_v2: on }).eq('id', v.id);
+  if (error) notify(`No se pudo cambiar: ${error.message}`);
+  else {
+    v.agente_v2 = on;
+    toast(on ? `IA mejorada activa en ${v.name}` : `${v.name} volvió a la IA anterior`, 'ok');
   }
   renderVendorCards();
 });
