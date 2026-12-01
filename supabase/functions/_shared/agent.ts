@@ -275,11 +275,13 @@ function fichaBlock(ficha: FichaField[], p: AgentProspect): string {
   const lines = ficha.map((f) => {
     const v = values[f.id];
     const has = v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length);
-    const opts = f.options?.length ? `; opciones: ${f.options.join(' | ')}` : '';
+    // Las opciones de las listas NO se muestran: la IA las tomaba como ofertas de la empresa. Anota con
+    // sus palabras lo que dijo el cliente y sanitizeCampos lo asigna a la opción más parecida.
+    const opts = f.options?.length ? '; anota en pocas palabras lo que dijo el cliente' : '';
     const state = has ? ` → actual: ${Array.isArray(v) ? v.join(', ') : String(v)}${meta[f.id]?.origen === 'asesor' ? ' (CONFIRMADO por un asesor: no lo cambies)' : ''}` : '';
     return `- ${f.key} (${f.name}, ${f.field_type}${opts}): ${f.ai_hint ?? ''}${state}`;
   });
-  return `CAMPOS DEL NEGOCIO (llénalos en "campos" con estas claves):\n${lines.join('\n')}`;
+  return `CAMPOS DEL NEGOCIO — USO INTERNO DEL CRM, NO ES INFORMACIÓN PARA EL CLIENTE.\nSirven solo para ANOTAR lo que el cliente dice. Sus valores NO describen lo que ofrece la empresa: nunca los menciones ni los uses para responder. Si el cliente pregunta algo (pagos, condiciones, precios, requisitos) que no está en las instrucciones comerciales, dile que un asesor se lo confirma.\nCampos (llénalos en "campos" con estas claves):\n${lines.join('\n')}`;
 }
 
 // Valida lo que devolvió la IA: claves conocidas, tipo correcto, opciones válidas y sin pisar lo confirmado.
@@ -295,10 +297,10 @@ function sanitizeCampos(raw: unknown, ficha: FichaField[], meta: Record<string, 
       const n = typeof v === 'number' ? v : Number(String(v).replace(/[^0-9.,-]/g, '').replace(/,(?=\d{3}\b)/g, '').replace(',', '.'));
       if (Number.isFinite(n)) out[f.key] = n;
     } else if (f.field_type === 'select') {
-      const match = (f.options ?? []).find((o) => norm(o) === norm(String(v)));
+      const match = closestOption(f.options ?? [], String(v), norm);
       if (match) out[f.key] = match;
     } else if (f.field_type === 'multiselect') {
-      const arr = (Array.isArray(v) ? v : String(v).split(',')).map((x) => (f.options ?? []).find((o) => norm(o) === norm(String(x)))).filter(Boolean);
+      const arr = (Array.isArray(v) ? v : String(v).split(',')).map((x) => closestOption(f.options ?? [], String(x), norm)).filter(Boolean);
       if (arr.length) out[f.key] = [...new Set(arr)];
     } else if (f.field_type === 'checkbox') {
       if (typeof v === 'boolean') out[f.key] = v;
@@ -310,16 +312,58 @@ function sanitizeCampos(raw: unknown, ficha: FichaField[], meta: Record<string, 
   return out;
 }
 
+// Opción de una lista que corresponde a lo que anotó la IA: igual, contenida, o con más de la mitad de
+// sus palabras. Para números ("2 años" → "1 a 3 años") se comparan los rangos de la opción.
+export function closestOption(options: string[], value: string, norm: (x: string) => string): string | null {
+  const v = norm(value);
+  if (!v) return null;
+  const exact = options.find((o) => norm(o) === v);
+  if (exact) return exact;
+  const contained = options.filter((o) => v.includes(norm(o)) || norm(o).includes(v));
+  if (contained.length === 1) return contained[0];
+  const years = v.match(/(\d+(?:[.,]\d+)?)\s*(año|anos|ano|mes)/);
+  if (years) {
+    const n = Number(years[1].replace(',', '.')) / (years[2].startsWith('mes') ? 12 : 1);
+    for (const o of options) {
+      const no = norm(o);
+      const r = no.match(/(\d+)\s*a\s*(\d+)/);
+      if (r && n >= Number(r[1]) && n <= Number(r[2])) return o;
+      if (/menos de (\d+)/.test(no) && n < Number(no.match(/menos de (\d+)/)![1])) return o;
+      if (/mas de (\d+)/.test(no) && n > Number(no.match(/mas de (\d+)/)![1])) return o;
+    }
+  }
+  // Raíz de 5 letras: "invertir" e "inversión" coinciden.
+  const words = (x: string) => new Set(x.split(/\s+/).filter((w) => w.length > 2).map((w) => w.slice(0, 5)));
+  const vw = words(v);
+  let best: string | null = null;
+  let bestScore = 0;
+  for (const o of options) {
+    const ow = words(norm(o));
+    if (!ow.size) continue;
+    let inter = 0;
+    for (const w of ow) if (vw.has(w)) inter++;
+    const score = inter / ow.size;
+    if (score > bestScore) [best, bestScore] = [o, score];
+  }
+  if (bestScore > 0.5) return best;
+  if (/^(si|sí|yes|tengo|claro)\b/.test(v)) return options.find((o) => norm(o) === 'si') ?? null;
+  if (/^(no|tampoco)\b/.test(v)) return options.find((o) => norm(o) === 'no') ?? null;
+  return null;
+}
+
 // Campos que la IA llena en la empresa (vacío si la empresa no configuró ninguno).
-export async function loadFichaFields(supabase: SupabaseClient, organizationId: string): Promise<FichaField[]> {
+// Solo los del canal del lead: custom_fields.vendor_ids vacío = todos los canales (migración 20261201700000).
+export async function loadFichaFields(supabase: SupabaseClient, organizationId: string, vendorId?: string): Promise<FichaField[]> {
   const { data } = await supabase
     .from('custom_fields')
-    .select('id, key, name, field_type, category, ai_hint, options')
+    .select('id, key, name, field_type, category, ai_hint, options, vendor_ids')
     .eq('organization_id', organizationId)
     .eq('ai_fill', true)
     .not('key', 'is', null)
     .order('position');
-  return (data ?? []) as FichaField[];
+  return ((data ?? []) as (FichaField & { vendor_ids: string[] | null })[]).filter(
+    (f) => !vendorId || !f.vendor_ids?.length || f.vendor_ids.includes(vendorId)
+  );
 }
 
 function buildLeadCard(p: AgentProspect, recent: ChatMsg[]): string {

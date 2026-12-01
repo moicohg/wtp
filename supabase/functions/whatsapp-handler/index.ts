@@ -479,7 +479,7 @@ Deno.serve(async (req: Request) => {
     let replyExt: { zona?: string | null; presupuesto?: number | null };
     if (v2) {
       let result: AgentResult;
-      const ficha = await loadFichaFields(supabase, vendor.organization_id); // campos del rubro de la empresa
+      const ficha = await loadFichaFields(supabase, vendor.organization_id, vendor.id); // campos del rubro de la empresa
       try {
         result = await runAgentTurn({ vendor, prospect, recent: priorHistory, userText: fullText, defaultPrompt: DEFAULT_SYSTEM_PROMPT, ficha });
         await recordAIOk(supabase, vendor);

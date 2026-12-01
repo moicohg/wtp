@@ -36,7 +36,7 @@ Deno.serve(async (req) => {
       .filter((m: ChatMsg) => (m?.role === 'user' || m?.role === 'assistant') && typeof m.content === 'string')
       .slice(-60);
     // Campos del rubro de la empresa: el laboratorio los maneja por clave (body.campos) y aquí se pasan a id.
-    const ficha = await loadFichaFields(admin, vendor.organization_id);
+    const ficha = await loadFichaFields(admin, vendor.organization_id, vendor.id);
     const camposIn = body.campos && typeof body.campos === 'object' ? (body.campos as Record<string, unknown>) : {};
     const prospect = {
       ...(body.prospect && typeof body.prospect === 'object' ? body.prospect : {}),

@@ -38,9 +38,9 @@ interface Lead {
 }
 
 // Campos del rubro de la empresa (ficha del prospecto, migración 20261201500000).
-async function fichaFields(orgId: string): Promise<{ id: string; name: string }[]> {
-  const { data } = await admin.from('custom_fields').select('id, name').eq('organization_id', orgId).order('position');
-  return data ?? [];
+async function fichaFields(orgId: string, vendorId: string): Promise<{ id: string; name: string }[]> {
+  const { data } = await admin.from('custom_fields').select('id, name, vendor_ids').eq('organization_id', orgId).order('position');
+  return (data ?? []).filter((f) => !f.vendor_ids?.length || f.vendor_ids.includes(vendorId));
 }
 function fichaLines(fields: { id: string; name: string }[], values: Record<string, unknown>): string[] {
   return fields
@@ -64,7 +64,7 @@ async function summarize(prospectId: string): Promise<{ lead: Lead; summary: str
   if (!vendor?.ai_api_key) throw new HttpError(409, 'El canal de este lead no tiene IA configurada');
   if (!aiAllowed(await getOrgUsage(admin, lead.organization_id))) throw new HttpError(409, 'Se agotó el cupo de IA del plan');
 
-  const fields = await fichaFields(lead.organization_id);
+  const fields = await fichaFields(lead.organization_id, lead.vendor_id);
 
   const { data: rows } = await admin
     .from('messages')

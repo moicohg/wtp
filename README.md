@@ -276,6 +276,16 @@ Migración `20261201500000_ficha_por_rubro.sql`. La ficha sirve para cualquier n
 - **Plantillas** (`rubro_template`): `lotes` (14 campos), `inmobiliaria`, `autos`, `educacion`, `salud`, `servicios`. Se cargan desde Centro IA › Ficha (`apply_rubro_template`, admin; no duplica por `key`) y quedan en `organizations.rubro`. Zeben Inmobiliaria arranca con `lotes`.
 - Se muestra en el chat (sección "Ficha del prospecto", con origen IA/✓ asesor), en la Agenda (datos clave y siguiente acción), en la exportación CSV (una columna por campo) y en el resumen que recibe el asesor por WhatsApp (`lead-summary`).
 
+### Canales con propósito distinto en una misma empresa
+
+Migración `20261201700000_canales_con_proposito.sql` (ej. Solution Inmobiliaria: "GRUPO GUEVARA LOTES" vende lotes y "Juver Guevara" capta asesores).
+
+- **Ficha por canal**: `custom_fields.vendor_ids` (vacío = todos). La IA, la ficha, la Agenda y el resumen usan solo los campos del canal del lead. Las plantillas se cargan en un canal (Centro IA › Ficha) y quedan en `vendors.rubro`.
+- **Plantilla `reclutamiento`**: experiencia, rubro, distrito, disponibilidad, movilidad, esquema de pago, CV, entrevista y cómo se enteró (sin edad ni datos que se presten a discriminación). Crea el embudo Entrevista agendada → Entrevistado → En capacitación → Incorporado solo para ese canal y oculta ahí las columnas de venta.
+- **Columnas por canal**: `pipeline_stages.vendor_ids` / `hidden_vendor_ids` (se editan en "⚙ Columnas"); `etapa_visible()` hace que los movimientos automáticos solo lleven a columnas visibles; las citas van a la columna `auto_cita` del canal.
+- **Scoring por canal**: `vendors.scoring_perfil` = `ventas` | `reclutamiento` | `ninguno`; reclutamiento usa sus señales (experiencia, disponibilidad horaria, CV, pago).
+- Las opciones de las listas **no se muestran a la IA** (las tomaba como ofertas de la empresa): anota con sus palabras y `closestOption` lo asigna a la opción.
+
 ### Centro IA, scoring y métricas de la IA
 
 Sección **Centro IA** (permiso `config.ai_settings`), con pestañas:

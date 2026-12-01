@@ -422,6 +422,15 @@ const DEFAULT_STAGES = [
 const stageToOption = (st) => ({ value: st.key === 'nuevo' ? '' : st.key, label: st.label, icon: st.icon, color: st.color });
 let ETAPA_OPTIONS = DEFAULT_STAGES.map(stageToOption);
 const etapaLabel = (key) => (ETAPA_OPTIONS.find((o) => o.value === (key ?? '')) ?? ETAPA_OPTIONS[0]).label;
+// Visibilidad por canal (migración 20261201700000): vendor_ids vacío = todos; hidden_vendor_ids = todos menos esos.
+const visibleForVendor = (row, vendorId) =>
+  !vendorId || ((!row.vendor_ids?.length || row.vendor_ids.includes(vendorId)) && !(row.hidden_vendor_ids ?? []).includes(vendorId));
+// Columnas que ve un canal (Nuevo siempre).
+function etapaOptionsFor(vendorId) {
+  if (!vendorId || !state.stages?.length) return ETAPA_OPTIONS;
+  const keys = new Set(state.stages.filter((st) => st.key === 'nuevo' || visibleForVendor(st, vendorId)).map((st) => (st.key === 'nuevo' ? '' : st.key)));
+  return ETAPA_OPTIONS.filter((o) => keys.has(o.value));
+}
 const channelComposer = document.getElementById('channel-composer');
 const channelComposerInput = document.getElementById('channel-composer-input');
 const composerStatus = document.getElementById('composer-status');
@@ -1080,7 +1089,7 @@ document.querySelector('.sidebar-footer').addEventListener('click', () => docume
 // (y el lockdown revoca su lectura). ai_key_set dice si hay clave.
 const VENDOR_COLUMNS =
   'id, name, phone_number, channel_type, evolution_instance_id, meta_phone_number_id, meta_waba_id, meta_verified, evolution_connected, evolution_disconnected_at, ai_last_ok_at, ai_error_kind, ai_error_detail, ai_error_at, ' +
-  'ai_provider, ai_model, ai_key_set, ia_enabled, agente_v2, system_prompt, assigned_agent_id, keywords, organization_id, created_at, updated_at';
+  'ai_provider, ai_model, ai_key_set, ia_enabled, agente_v2, rubro, scoring_perfil, system_prompt, assigned_agent_id, keywords, organization_id, created_at, updated_at';
 
 async function loadVendors() {
   const { data, error } = await supabase.from('vendors').select(VENDOR_COLUMNS).order('created_at', { ascending: true });
@@ -4126,10 +4135,12 @@ function renderLeadsList() {
 
 function renderLeadsKanban() {
   const rows = getFilteredSorted();
-  const byEtapa = new Map(ETAPA_OPTIONS.map((o) => [o.value, []]));
-  for (const p of rows) byEtapa.get(leadEtapa(p)).push(p);
+  const opts = etapaOptionsFor(state.vendorId);
+  const byEtapa = new Map(opts.map((o) => [o.value, []]));
+  // Un lead en una columna que este canal no ve se muestra en Nuevo.
+  for (const p of rows) (byEtapa.get(leadEtapa(p)) ?? byEtapa.get('')).push(p);
 
-  leadsKanbanEl.innerHTML = ETAPA_OPTIONS.map((o) => {
+  leadsKanbanEl.innerHTML = opts.map((o) => {
     const list = byEtapa.get(o.value);
     const cards = list
       .map((p) => {
@@ -4260,12 +4271,35 @@ function renderStagesDraft() {
       <input type="text" class="stage-icon" data-field="icon" maxlength="8" value="${escapeHtml(st.icon)}" aria-label="Ícono" />
       <input type="text" class="stage-label" data-field="label" maxlength="40" value="${escapeHtml(st.label)}" aria-label="Nombre" />
       <input type="color" class="stage-color" data-field="color" value="${escapeHtml(st.color)}" aria-label="Color" />
+      ${stageChannelsControl(st, i)}
       ${st.is_system
         ? `<span class="stage-tag" title="${STAGE_AUTO_HINT[st.key] ?? 'Etapa del sistema'}">${STAGE_AUTO_HINT[st.key] ? '⚡ automática' : 'sistema'}</span>`
         : '<button type="button" class="btn-icon stage-del" data-stage-act="delete" title="Eliminar columna" aria-label="Eliminar columna">🗑</button>'}
     </div>`
     )
     .join('');
+}
+
+// Canales donde se ve cada columna. Se guarda la lista más corta: "solo estos" o "todos menos estos",
+// para que un canal nuevo vea las columnas generales y no las de un canal específico.
+function stageVisibleSet(st) {
+  return new Set(state.vendors.filter((v) => visibleForVendor(st, v.id)).map((v) => v.id));
+}
+function stageChannelsControl(st, i) {
+  if (state.vendors.length < 2) return '';
+  const visible = st._visible ?? stageVisibleSet(st);
+  const label = visible.size === state.vendors.length ? 'Todos los canales' : visible.size === 0 ? 'Ningún canal' : `${visible.size} de ${state.vendors.length} canales`;
+  return `<details class="stage-ch"><summary>${label}${st.auto_cita ? ' · 📅 recibe citas' : ''}</summary>${state.vendors
+    .map((v) => `<label><input type="checkbox" data-stage-ch="${i}" value="${v.id}" ${visible.has(v.id) ? 'checked' : ''} /> ${escapeHtml(v.name)}</label>`)
+    .join('')}</details>`;
+}
+function stageVisibilityColumns(st) {
+  const visible = st._visible ?? stageVisibleSet(st);
+  const all = state.vendors.map((v) => v.id);
+  const shown = all.filter((id) => visible.has(id));
+  const hidden = all.filter((id) => !visible.has(id));
+  if (!hidden.length) return { vendor_ids: [], hidden_vendor_ids: [] };
+  return shown.length <= hidden.length ? { vendor_ids: shown, hidden_vendor_ids: [] } : { vendor_ids: [], hidden_vendor_ids: hidden };
 }
 
 const STAGE_AUTO_HINT = {
@@ -4292,6 +4326,17 @@ document.getElementById('stages-close')?.addEventListener('click', closeStagesMo
 document.getElementById('stages-cancel')?.addEventListener('click', closeStagesModal);
 stagesOverlay?.addEventListener('click', (ev) => ev.target === stagesOverlay && closeStagesModal());
 
+stagesListEl?.addEventListener('change', (ev) => {
+  const cb = ev.target.closest('[data-stage-ch]');
+  if (!cb) return;
+  const st = stagesDraft[Number(cb.dataset.stageCh)];
+  st._visible = st._visible ?? stageVisibleSet(st);
+  if (cb.checked) st._visible.add(cb.value);
+  else st._visible.delete(cb.value);
+  const summary = cb.closest('details').querySelector('summary');
+  const n = st._visible.size;
+  summary.textContent = (n === state.vendors.length ? 'Todos los canales' : n === 0 ? 'Ningún canal' : `${n} de ${state.vendors.length} canales`) + (st.auto_cita ? ' · 📅 recibe citas' : '');
+});
 stagesListEl?.addEventListener('input', (ev) => {
   const row = ev.target.closest('.stage-row');
   const field = ev.target.dataset.field;
@@ -4332,7 +4377,7 @@ document.getElementById('stages-save')?.addEventListener('click', async () => {
   const ops = [
     ...removed.map((st) => supabase.from('pipeline_stages').delete().eq('id', st.id)),
     ...stagesDraft.map((st, i) => {
-      const row = { label: st.label.trim(), icon: (st.icon || '🏷️').trim(), color: st.color, position: (i + 1) * 10 };
+      const row = { label: st.label.trim(), icon: (st.icon || '🏷️').trim(), color: st.color, position: (i + 1) * 10, ...stageVisibilityColumns(st) };
       return st.id ? supabase.from('pipeline_stages').update(row).eq('id', st.id) : supabase.from('pipeline_stages').insert(row);
     }),
   ];
@@ -4497,7 +4542,7 @@ async function openDrawer(prospectOrId) {
     .map(([label, value]) => `<div class="fact-label">${label}</div><div class="fact-value">${escapeHtml(value)}</div>`)
     .join('');
 
-  manageForm.elements['etapa'].innerHTML = ETAPA_OPTIONS.map((o) => `<option value="${escapeHtml(o.value)}">${o.icon} ${escapeHtml(o.label)}</option>`).join('');
+  manageForm.elements['etapa'].innerHTML = [...new Map([...etapaOptionsFor(p.vendor_id), ETAPA_OPTIONS.find((o) => o.value === leadEtapa(p))].filter(Boolean).map((o) => [o.value, o])).values()].map((o) => `<option value="${escapeHtml(o.value)}">${o.icon} ${escapeHtml(o.label)}</option>`).join('');
   manageForm.elements['etapa'].value = leadEtapa(p);
   manageForm.elements['etiquetas'].value = (p.etiquetas ?? []).join(', ');
   manageForm.elements['estado_conversacion'].value = p.estado_conversacion ?? 'activo';
@@ -5105,7 +5150,8 @@ function renderOrigenPanel(current) {
 }
 
 function renderEtapaPanel(current) {
-  ctEtapaPanel.innerHTML = ETAPA_OPTIONS
+  const vendorId = state.channelProspects.find((x) => x.id === state.channelActiveProspectId)?.vendor_id;
+  ctEtapaPanel.innerHTML = etapaOptionsFor(vendorId)
     .map(
       (o) => `
     <div class="ct-option" data-value="${o.value}">
@@ -5356,7 +5402,9 @@ function renderCustomFields() {
     ciCustomFieldsList.innerHTML = '';
     return;
   }
+  const vendorId = state.channelProspects.find((x) => x.id === state.channelActiveProspectId)?.vendor_id;
   ciCustomFieldsList.innerHTML = state.customFields
+    .filter((f) => visibleForVendor(f, vendorId))
     .map(
       (f) => `
     <div class="ci-cf-field">
@@ -9321,7 +9369,14 @@ const SCORE_SIGNALS = [
   ['cita', 'Se registró una cita', 'cita creada en la Agenda'],
   ['ficha', 'Abrió una ficha enviada', 'link con seguimiento'],
 ];
-const SCORE_DEFAULTS = { precio: 10, cotizacion: 15, financiamiento: 10, documentacion: 10, disponibilidad: 10, visita: 20, fecha: 15, separacion: 30, humano: 10, cita: 20, ficha: 10 };
+const SCORE_SIGNALS_RECLUT = [
+  ['experiencia', 'Tiene experiencia en ventas', '“trabajé 2 años vendiendo”'],
+  ['disponibilidad_horaria', 'Disponibilidad', '“puedo tiempo completo”'],
+  ['cv', 'Envía o menciona su CV', '“te mando mi CV”'],
+  ['pago', 'Pregunta por el pago', '“¿cuánto se gana?”'],
+];
+const SCORE_DEFAULTS = { precio: 10, cotizacion: 15, financiamiento: 10, documentacion: 10, disponibilidad: 10, visita: 20, fecha: 15, separacion: 30, humano: 10, cita: 20, ficha: 10, experiencia: 20, disponibilidad_horaria: 15, cv: 25, pago: 10 };
+const SCORE_PERFIL_LABEL = { ventas: 'Ventas', reclutamiento: 'Reclutamiento', ninguno: 'Sin scoring' };
 const ciaScoreStatus = document.getElementById('cia-score-status');
 
 async function loadCiaScoring() {
@@ -9334,12 +9389,21 @@ async function loadCiaScoring() {
   const counts = {};
   for (const l of leads ?? []) for (const s of l.score_senales ?? []) counts[s] = (counts[s] ?? 0) + 1;
   document.getElementById('cia-score-toggle').checked = Boolean(cfg?.scoring_enabled);
-  document.getElementById('cia-score-weights').innerHTML = SCORE_SIGNALS.map(
-    ([k, label, ex]) => `<label class="cia-score-item">
+  const item = ([k, label, ex]) => `<label class="cia-score-item">
       <span><b>${label}</b><small class="muted">${ex} · ${counts[k] ?? 0} leads</small></span>
       <input type="number" min="0" max="100" data-score-key="${k}" value="${Number(pesos[k]) || 0}" /> <span class="muted">pts</span>
-    </label>`
-  ).join('');
+    </label>`;
+  const canAdmin = state.me.isAdmin;
+  document.getElementById('cia-score-weights').innerHTML = `
+    <div class="cia-score-channels"><b>Perfil de señales por canal</b>${state.vendors
+      .map((v) => `<label>${escapeHtml(v.name)} <select data-score-perfil="${v.id}" ${canAdmin ? '' : 'disabled'}>${Object.entries(SCORE_PERFIL_LABEL)
+        .map(([k, l]) => `<option value="${k}" ${(v.scoring_perfil ?? 'ventas') === k ? 'selected' : ''}>${l}</option>`)
+        .join('')}</select></label>`)
+      .join('')}</div>
+    <div class="cia-score-group">Señales de venta (también: cita registrada y ficha abierta)</div>
+    ${SCORE_SIGNALS.map(item).join('')}
+    <div class="cia-score-group">Señales de reclutamiento (y la entrevista agendada usa “Se registró una cita”)</div>
+    ${SCORE_SIGNALS_RECLUT.map(item).join('')}`;
   document.getElementById('cia-score-tibio').value = umb.tibio;
   document.getElementById('cia-score-caliente').value = umb.caliente;
   document.getElementById('cia-score-prioritario').value = umb.prioritario;
@@ -9499,7 +9563,7 @@ function renderFicha(p) {
 
   // Campos del rubro, agrupados por categoría (solo los que tienen valor).
   const groups = new Map();
-  for (const f of state.customFields) {
+  for (const f of state.customFields.filter((x) => visibleForVendor(x, p.vendor_id))) {
     const v = values[f.id];
     if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) continue;
     const cat = f.category || 'Otros datos';
@@ -9541,23 +9605,28 @@ function fichaMetaAfterHumanEdit(prospectId) {
 }
 
 // ── Centro IA › Ficha: plantilla por rubro y campos que llena la IA ──
-const RUBRO_LABEL = { lotes: 'Terrenos y lotes', inmobiliaria: 'Inmobiliaria', autos: 'Autos', educacion: 'Educación', salud: 'Salud y estética', servicios: 'Servicios' };
+const RUBRO_LABEL = { lotes: 'Terrenos y lotes', inmobiliaria: 'Inmobiliaria', autos: 'Autos', educacion: 'Educación', salud: 'Salud y estética', servicios: 'Servicios', reclutamiento: 'Reclutamiento de asesores' };
 async function loadCiaFicha() {
   await loadCustomFields();
   const { data: org } = await supabase.from('organizations').select('rubro').eq('id', state.me.organization.id).maybeSingle();
   const pill = document.getElementById('cia-ficha-rubro');
-  pill.textContent = org?.rubro ? RUBRO_LABEL[org.rubro] ?? org.rubro : 'Sin rubro';
-  pill.classList.toggle('is-on', Boolean(org?.rubro));
-  if (org?.rubro) document.getElementById('cia-ficha-template').value = org.rubro;
+  const rubros = [...new Set(state.vendors.map((v) => v.rubro).filter(Boolean))];
+  pill.textContent = rubros.length ? rubros.map((r) => RUBRO_LABEL[r] ?? r).join(' · ') : org?.rubro ? RUBRO_LABEL[org.rubro] ?? org.rubro : 'Sin rubro';
+  pill.classList.toggle('is-on', Boolean(rubros.length || org?.rubro));
+  const chSel = document.getElementById('cia-ficha-channel');
+  const curCh = chSel.value;
+  chSel.innerHTML = '<option value="">Todos los canales</option>' + state.vendors.map((v) => `<option value="${v.id}">${escapeHtml(v.name)}${v.rubro ? ` (${escapeHtml(RUBRO_LABEL[v.rubro] ?? v.rubro)})` : ''}</option>`).join('');
+  if (curCh) chSel.value = curCh;
   document.querySelectorAll('#view-centro-ia [data-admin-only]').forEach((el) => (el.hidden = !state.me.isAdmin));
   const canEdit = can('leads.edit');
   const list = document.getElementById('cia-ficha-fields');
   list.innerHTML = state.customFields.length
-    ? `<table class="cia-table cia-ficha-table"><thead><tr><th></th><th>Campo</th><th>Categoría</th><th>La IA lo llena</th><th>Instrucción para la IA</th><th></th></tr></thead><tbody>${state.customFields
+    ? `<table class="cia-table cia-ficha-table"><thead><tr><th></th><th>Campo</th><th>Canales</th><th>Categoría</th><th>La IA lo llena</th><th>Instrucción para la IA</th><th></th></tr></thead><tbody>${state.customFields
         .map(
           (f, i) => `<tr data-cf="${f.id}">
           <td class="cia-move"><button type="button" class="btn-icon" data-cf-act="up" ${i === 0 || !canEdit ? 'disabled' : ''} aria-label="Subir">▲</button><button type="button" class="btn-icon" data-cf-act="down" ${i === state.customFields.length - 1 || !canEdit ? 'disabled' : ''} aria-label="Bajar">▼</button></td>
           <td><b>${escapeHtml(f.name)}</b><br><small class="muted">${escapeHtml(cfType(f.field_type).label)}${f.key ? ` · ${escapeHtml(f.key)}` : ''}</small></td>
+          <td>${fieldChannelsControl(f, canEdit)}</td>
           <td><input type="text" data-cf-field="category" maxlength="40" value="${escapeHtml(f.category ?? '')}" placeholder="Otros datos" ${canEdit ? '' : 'disabled'} /></td>
           <td><input type="checkbox" data-cf-field="ai_fill" ${f.ai_fill ? 'checked' : ''} ${canEdit && f.key ? '' : 'disabled'} title="${f.key ? '' : 'Los campos creados a mano necesitan una clave: vuelve a crearlo desde una plantilla'}" /></td>
           <td><input type="text" data-cf-field="ai_hint" maxlength="200" value="${escapeHtml(f.ai_hint ?? '')}" placeholder="Qué debe anotar la IA" ${canEdit ? '' : 'disabled'} /></td>
@@ -9571,11 +9640,19 @@ ciaTabLoaders.ficha = loadCiaFicha;
 
 document.getElementById('cia-ficha-apply')?.addEventListener('click', async () => {
   const rubro = document.getElementById('cia-ficha-template').value;
+  const chId = document.getElementById('cia-ficha-channel').value;
+  const chName = state.vendors.find((v) => v.id === chId)?.name;
   const st = document.getElementById('cia-ficha-status');
-  if (!(await confirmDialog(`¿Cargar la plantilla "${RUBRO_LABEL[rubro]}"? Se agregan sus campos (los que ya existan no se duplican) y la IA empezará a llenarlos.`))) return;
+  if (rubro === 'reclutamiento' && !chId) {
+    st.textContent = 'Elige el canal de reclutamiento.';
+    st.className = 'settings-status err';
+    return;
+  }
+  const extra = rubro === 'reclutamiento' ? ' También crea su embudo (Entrevista agendada, Entrevistado, En capacitación, Incorporado), oculta en ese canal las columnas de venta y usa el scoring de reclutamiento.' : '';
+  if (!(await confirmDialog(`¿Cargar "${RUBRO_LABEL[rubro]}" en ${chName ? `el canal "${chName}"` : 'todos los canales'}? Se agregan sus campos (sin duplicar) y la IA empezará a llenarlos.${extra}`))) return;
   st.textContent = 'Cargando…';
   st.className = 'settings-status';
-  const { data, error } = await supabase.rpc('apply_rubro_template', { p_rubro: rubro });
+  const { data, error } = await supabase.rpc('apply_rubro_template', { p_rubro: rubro, p_vendor_ids: chId ? [chId] : [] });
   if (error) {
     st.textContent = `Error: ${error.message}`;
     st.className = 'settings-status err';
@@ -9583,6 +9660,7 @@ document.getElementById('cia-ficha-apply')?.addEventListener('click', async () =
   }
   st.textContent = `Listo ✓ ${data} campos nuevos`;
   st.className = 'settings-status ok';
+  await Promise.all([loadVendors(), loadStages()]);
   await loadCiaFicha();
 });
 
@@ -9627,6 +9705,7 @@ ciaFichaFields?.addEventListener('click', async (ev) => {
 function agFichaSnippet(r) {
   const values = r.custom_field_values ?? {};
   const chips = state.customFields
+    .filter((f) => visibleForVendor(f, r.vendor_id))
     .filter((f) => values[f.id] !== undefined && values[f.id] !== null && values[f.id] !== '')
     .slice(0, 4)
     .map((f) => `<span class="ag-chip">${escapeHtml(fichaValue(f, values[f.id], values))}</span>`)
@@ -9635,3 +9714,42 @@ function agFichaSnippet(r) {
   if (!chips && !next) return '';
   return `<div class="ag-ficha">${chips ? `<div class="ag-ficha-chips">${chips}</div>` : ''}${next ? `<div class="ag-why"><span>➡️</span><div><b>Siguiente acción:</b> ${escapeHtml(next)}</div></div>` : ''}</div>`;
 }
+
+
+// Canales de un campo de la ficha: vendor_ids vacío = todos.
+function fieldChannelsControl(f, canEdit) {
+  if (state.vendors.length < 2) return '<span class="muted">Todos</span>';
+  const all = !f.vendor_ids?.length;
+  const label = all ? 'Todos' : f.vendor_ids.map((id) => state.vendors.find((v) => v.id === id)?.name).filter(Boolean).join(', ') || '—';
+  return `<details class="stage-ch"><summary>${escapeHtml(label)}</summary>${state.vendors
+    .map((v) => `<label><input type="checkbox" data-cf-ch="${f.id}" value="${v.id}" ${all || f.vendor_ids.includes(v.id) ? 'checked' : ''} ${canEdit ? '' : 'disabled'} /> ${escapeHtml(v.name)}</label>`)
+    .join('')}</details>`;
+}
+document.getElementById('cia-ficha-fields')?.addEventListener('change', async (ev) => {
+  const cb = ev.target.closest('[data-cf-ch]');
+  if (!cb) return;
+  ev.stopPropagation();
+  const id = cb.dataset.cfCh;
+  const checked = [...document.querySelectorAll(`[data-cf-ch="${id}"]:checked`)].map((c) => c.value);
+  const vendor_ids = checked.length === state.vendors.length ? [] : checked;
+  if (!checked.length) {
+    cb.checked = true;
+    return notify('El campo debe verse al menos en un canal (o elimínalo).');
+  }
+  const { error } = await supabase.from('custom_fields').update({ vendor_ids }).eq('id', id);
+  if (error) return notify(`No se pudo guardar: ${error.message}`);
+  const f = state.customFields.find((x) => x.id === id);
+  if (f) f.vendor_ids = vendor_ids;
+  toast('Guardado', 'ok');
+  loadCiaFicha();
+}, true);
+
+document.getElementById('cia-score-weights')?.addEventListener('change', async (ev) => {
+  const sel = ev.target.closest('[data-score-perfil]');
+  if (!sel) return;
+  const { error } = await supabase.from('vendors').update({ scoring_perfil: sel.value }).eq('id', sel.dataset.scorePerfil);
+  if (error) return notify(`No se pudo guardar: ${error.message}`);
+  const v = state.vendors.find((x) => x.id === sel.dataset.scorePerfil);
+  if (v) v.scoring_perfil = sel.value;
+  toast(`Scoring de ${v?.name ?? 'canal'}: ${SCORE_PERFIL_LABEL[sel.value]}`, 'ok');
+});
