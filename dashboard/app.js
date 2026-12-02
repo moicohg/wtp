@@ -7513,6 +7513,17 @@ loginModesEl.addEventListener('click', (ev) => {
   if (btn) setLoginMode(btn.dataset.loginMode);
 });
 
+// Botón "Ver" de los formularios de alta (Nueva empresa, Nuevo usuario): muestra u oculta la contraseña escrita.
+document.addEventListener('click', (ev) => {
+  const btn = ev.target instanceof Element ? ev.target.closest('.pw-peek') : null;
+  if (!btn) return;
+  const input = btn.parentElement?.querySelector('input');
+  if (!input) return;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  btn.textContent = show ? 'Ocultar' : 'Ver';
+});
+
 const togglePassBtn = document.getElementById('btn-toggle-password');
 const passInput = document.getElementById('login-password-input');
 if (togglePassBtn && passInput) {

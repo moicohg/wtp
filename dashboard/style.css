@@ -3562,3 +3562,13 @@ code { background: var(--bg); border: 1px solid var(--border); border-radius: 4p
 .cia-score-channels { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--radius-sm); font-size: 13px; }
 .cia-score-channels label { display: inline-flex; gap: 6px; align-items: center; }
 .cia-score-group { grid-column: 1 / -1; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--text-dim); margin-top: 6px; }
+
+/* Contraseña con botón Ver/Ocultar (formularios de alta) */
+.pw-wrap { position: relative; display: block; }
+.pw-wrap input { width: 100%; padding-right: 76px; }
+.pw-peek {
+  position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+  border: 0; background: transparent; color: #3a7d6b; font: inherit; font-size: 13px; font-weight: 600;
+  cursor: pointer; padding: 6px 8px; border-radius: 8px;
+}
+.pw-peek:hover { background: rgba(58, 125, 107, .12); }
