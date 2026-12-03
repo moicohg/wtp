@@ -1466,9 +1466,13 @@ tbody tr:hover {
   display: grid;
   grid-template-columns: 300px 1fr 320px;
   gap: 16px;
-  height: calc(100vh - 140px);
+  /* Ocupa justo lo que queda bajo el encabezado (≈82px) dejando 22px de margen abajo, sin scroll de página. */
+  height: calc(100vh - 104px);
+  height: calc(100dvh - 104px);
   min-height: 480px;
 }
+/* En la vista de chat el contenedor no suma el relleno inferior de 60px: era lo que dejaba el hueco. */
+.main:has(#view-channel:not([hidden])) { padding-bottom: 22px; }
 
 .channel-list-pane, .channel-thread-pane, .channel-info-pane {
   background: var(--surface);
