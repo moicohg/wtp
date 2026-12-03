@@ -1088,7 +1088,7 @@ document.querySelector('.sidebar-footer').addEventListener('click', () => docume
 // Sin ai_api_key ni meta_access_token: el cliente no necesita los secretos
 // (y el lockdown revoca su lectura). ai_key_set dice si hay clave.
 const VENDOR_COLUMNS =
-  'id, name, phone_number, channel_type, evolution_instance_id, meta_phone_number_id, meta_waba_id, meta_verified, evolution_connected, evolution_disconnected_at, ai_last_ok_at, ai_error_kind, ai_error_detail, ai_error_at, ' +
+  'id, name, phone_number, channel_type, evolution_instance_id, meta_phone_number_id, meta_waba_id, meta_verified, evolution_connected, connected_phone, evolution_disconnected_at, ai_last_ok_at, ai_error_kind, ai_error_detail, ai_error_at, ' +
   'ai_provider, ai_model, ai_key_set, ia_enabled, agente_v2, rubro, scoring_perfil, system_prompt, assigned_agent_id, keywords, organization_id, created_at, updated_at';
 
 async function loadVendors() {
@@ -1111,6 +1111,7 @@ async function loadVendors() {
   if (state.vendorId) vendorSelect.value = state.vendorId;
 
   renderCanalesFilter();
+  syncMissingConnectedPhones();
 
   renderVendorCards();
   renderChannelAlert();
@@ -3662,6 +3663,26 @@ const cnDetailEl = document.getElementById('cn-detail');
 const cnEyebrowEl = document.getElementById('cn-eyebrow');
 const cnBadgeEl = document.getElementById('nav-canales-badge');
 
+// Número de WhatsApp del canal. Canal Meta: el que se registró. Canal QR: el que Evolution dice que está vinculado
+// (connected_phone). vendors.phone_number en un canal QR es el teléfono del asesor que recibe avisos, no el del canal.
+const vendorNumber = (v) => (v.channel_type === 'meta' ? v.phone_number : v.connected_phone) || null;
+
+// Canales QR conectados antes de existir connected_phone: se pide el número una vez por sesión (acción check).
+const phoneSyncTried = new Set();
+async function syncMissingConnectedPhones() {
+  const todo = state.vendors.filter((v) => v.channel_type === 'evolution' && v.evolution_connected && !v.connected_phone && !phoneSyncTried.has(v.id));
+  if (!todo.length) return;
+  let changed = false;
+  for (const v of todo) {
+    phoneSyncTried.add(v.id);
+    try {
+      const r = await callEvolutionConnect({ action: 'check', vendor_id: v.id });
+      if (r?.connected_phone) { v.connected_phone = r.connected_phone; changed = true; }
+    } catch { /* sin permiso o Evolution no responde: se deja en "—" */ }
+  }
+  if (changed) renderVendorCards();
+}
+
 const isVendorConnected = (v) => (v.channel_type === 'meta' ? Boolean(v.meta_verified) : Boolean(v.evolution_connected));
 // La IA responde en el canal si tiene clave y el interruptor del canal está encendido.
 const isVendorAiOn = (v) => Boolean(v.ai_key_set) && v.ia_enabled !== false;
@@ -3679,7 +3700,7 @@ function cnFiltered() {
     if (cnState.filter === 'ia-inactiva' && isVendorAiOn(v)) return false;
     if (cnState.agent === '__none' && v.assigned_agent_id) return false;
     if (cnState.agent && cnState.agent !== '__none' && v.assigned_agent_id !== cnState.agent) return false;
-    if (q && !`${v.name} ${v.phone_number ?? ''}`.toLowerCase().includes(q)) return false;
+    if (q && !`${v.name} ${vendorNumber(v) ?? ''}`.toLowerCase().includes(q)) return false;
     return true;
   });
 }
@@ -3725,7 +3746,7 @@ function renderVendorCards() {
         const connected = isVendorConnected(v);
         const agent = vendorAgent(v);
         return `<div class="cn-row ${v.id === cnState.selectedId ? 'is-selected' : ''}" data-id="${v.id}">
-          <span class="cn-channel">${cnAvatar(v.name, v.id)}<span><b>${escapeHtml(v.name)}</b><small>${escapeHtml(v.phone_number ? agFormatPhone(v.phone_number) : '—')}</small></span></span>
+          <span class="cn-channel">${cnAvatar(v.name, v.id)}<span><b>${escapeHtml(v.name)}</b><small>${escapeHtml(vendorNumber(v) ? agFormatPhone(vendorNumber(v)) : '—')}</small></span></span>
           <span><span class="cn-pill ${connected ? 'is-on' : 'is-off'}">${connected ? 'Conectado' : 'Sin conectar'}</span></span>
           <span class="cn-ia-cell">${v.ai_key_set
             ? `<label class="switch" title="${v.ia_enabled !== false ? 'Apagar la IA en todos los chats de este canal' : 'Encender la IA en este canal'}"><input type="checkbox" data-cn-ia="${v.id}" ${v.ia_enabled !== false ? 'checked' : ''} ${can('config.manage_channels') || can('config.ai_settings') ? '' : 'disabled'} /><span class="switch-track"></span></label>${cnV2Toggle(v)}${v.ai_error_kind
@@ -3857,7 +3878,7 @@ function renderCanalDetail() {
   cnDetailEl.innerHTML = `
     <div class="cn-d-head">
       <span class="cn-avatar is-lg" style="background:${colorFor(v.id)}">${escapeHtml(initials(v.name))}</span>
-      <div><div class="cn-d-name">${escapeHtml(v.name)}</div><div class="cn-d-phone">${escapeHtml(v.phone_number ? agFormatPhone(v.phone_number) : '—')}</div></div>
+      <div><div class="cn-d-name">${escapeHtml(v.name)}</div><div class="cn-d-phone">${escapeHtml(vendorNumber(v) ? agFormatPhone(vendorNumber(v)) : '—')}</div></div>
     </div>
     <div class="cn-d-pills">
       <span class="cn-pill ${connected ? 'is-on' : 'is-off'}">${connected ? 'Conectado' : 'Sin conectar'}</span>

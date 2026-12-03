@@ -77,7 +77,8 @@ wtp/
 │   │   │   ├── agent.ts         IA Fase 1: memoria, capa técnica JSON, ficha del canal, antibucle, derivación
 │   │   │   ├── legacy-ai.ts     Lógica de IA anterior (canales sin "IA mejorada")
 │   │   │   ├── ai-health.ts     Clasifica errores del proveedor de IA y avisa una vez por caída
-│   │   │   └── origin.ts        Detecta leads que llegan desde un anuncio (origen facebook_ads)
+│   │   │   ├── origin.ts        Detecta leads que llegan desde un anuncio (origen facebook_ads)
+│   │   │   └── connected-phone.ts  Lee de Evolution el número vinculado a un canal QR (vendors.connected_phone)
 │   │   ├── whatsapp-handler/    Webhook Evolution API → IA (texto, adjuntos, estado de la sesión)
 │   │   ├── meta-webhook/        Webhook Meta Cloud API → IA
 │   │   ├── evolution-connect/   Crear/reconectar/borrar canales QR (instancia + QR)
@@ -144,7 +145,7 @@ El topbar tiene un selector rápido para que el vendedor cambie su propio estado
 ### Simple (QR) — Evolution API
 1. El vendedor escribe el nombre del canal y pulsa **Crear canal y generar QR**.
 2. `evolution-connect` (`create`) inserta el canal (`evolution_instance_id = wtp-<12 hex>`), crea la instancia en Evolution y registra el webhook hacia `whatsapp-handler` (eventos `MESSAGES_UPSERT` y `CONNECTION_UPDATE`, con la clave anon en las cabeceras para pasar el gateway).
-3. El modal muestra el QR. El panel consulta `evolution-connect` (`status`) cada 3 s: refresca el QR cuando caduca y, al detectar la sesión abierta, cierra el modal y marca el canal como conectado. A los 5 min sin escanear pide empezar de nuevo.
+3. Al detectar la sesión abierta se guarda el número vinculado (`vendors.connected_phone`, vía `fetchInstances`) y el panel lo muestra en Canales; los canales ya conectados lo completan solos con la acción `check`. El modal muestra el QR. El panel consulta `evolution-connect` (`status`) cada 3 s: refresca el QR cuando caduca y, al detectar la sesión abierta, cierra el modal y marca el canal como conectado. A los 5 min sin escanear pide empezar de nuevo.
 4. Cerrar el modal con un QR pendiente cancela el alta (`delete`: borra la instancia y el canal).
 
 **Reconectar**: si el teléfono se desvincula, el canal queda "Sin conectar". En el detalle del canal (o desde el banner rojo) el botón **Reconectar con QR** pide un QR nuevo para la misma instancia; el canal y sus conversaciones se conservan, y cancelar no lo borra.
@@ -384,7 +385,7 @@ Tablas principales (todas en `public`):
 |---|---|
 | `organizations` | Empresa cliente. Plan: `max_channels`, `max_agents`, `max_ai_messages`, `max_storage_mb`, `plan_expires_at`; además `is_active` |
 | `profiles` | Una fila por usuario de Auth: empresa, tipo (`admin` / `vendedor`), super-admin, vínculo a `agents` |
-| `vendors` | Canal de WhatsApp con su bot: tipo (`evolution` / `meta`), credenciales, proveedor de IA, prompt, asesor asignado, keywords. Canales QR: `evolution_instance_id`, `evolution_connected`, `evolution_disconnected_at` (visible al panel) y `evolution_alerted_at` (interna) |
+| `vendors` | Canal de WhatsApp con su bot: tipo (`evolution` / `meta`), credenciales, proveedor de IA, prompt, asesor asignado, keywords. Canales QR: `evolution_instance_id`, `evolution_connected`, `connected_phone` (número realmente vinculado, lo llena Evolution; `phone_number` es el del asesor que recibe avisos), `evolution_disconnected_at` (visible al panel) y `evolution_alerted_at` (interna) |
 | `agents` | Vendedor humano: nombre, teléfono, rol, estado en tiempo real, prioridad, vencimiento de acceso |
 | `prospects` | Lead. La IA calcula `score`, `label` (CALIFICADO / TIBIO / FRIO / DESCARTADO) y `conversation_step`. El humano edita etapa, etiquetas, perfil, notas, rúbrica y campos personalizados; `snoozed_until` y `attended_at` alimentan Posponer / Atendido. Al guardar la rúbrica, el trigger `apply_calificacion_score()` recalcula `score`/`label`/`prioridad` (≥70 CALIFICADO, 40-69 TIBIO, <40 FRIO) |
 | `messages` | Historial por prospecto (`user` / `assistant`), con `media_url` / `media_type`, `by_ai` (respuesta del bot) y `by_automation` (paso de una cadencia) |
@@ -585,6 +586,7 @@ supabase db push
 | `media-ai.ts` | `whatsapp-handler` |
 | `burst.ts` | `whatsapp-handler`, `meta-webhook` |
 | `origin.ts` | `whatsapp-handler`, `meta-webhook` |
+| `connected-phone.ts` | `whatsapp-handler`, `evolution-connect` |
 | `sections.ts` | `admin-users` |
 | `permissions.ts` | `auth.ts` (así que, si cambia, las mismas funciones que importan `auth.ts`) |
 | `phone.ts` | `admin-users`, `send-message` |

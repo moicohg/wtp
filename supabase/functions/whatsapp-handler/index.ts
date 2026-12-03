@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { syncConnectedPhone } from '../_shared/connected-phone.ts';
 import { detectAppointment } from '../_shared/appointments.ts';
 import { agendaEnabled, aiAllowed, getOrgUsage, storageAllowed } from '../_shared/limits.ts';
 import { settleBurst, withoutPending } from '../_shared/burst.ts';
@@ -229,6 +230,7 @@ async function handleConnectionUpdate(instanceId: string, state: string): Promis
       .from('vendors')
       .update({ evolution_connected: true, evolution_disconnected_at: null, evolution_alerted_at: null })
       .eq('evolution_instance_id', instanceId);
+    await syncConnectedPhone(supabase, EVOLUTION_API_URL, EVOLUTION_API_KEY, instanceId);
     return;
   }
   if (state !== 'close') return;

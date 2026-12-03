@@ -1,4 +1,5 @@
 import { admin, getCaller, handleError, HttpError, json, preflight, requirePermission } from '../_shared/auth.ts';
+import { syncConnectedPhone } from '../_shared/connected-phone.ts';
 
 // Conexión por QR de un canal Evolution API. El panel nunca habla con Evolution:
 // esta función crea la instancia, registra el webhook hacia whatsapp-handler y
@@ -143,7 +144,8 @@ Deno.serve(async (req: Request) => {
         if (!vendor.evolution_connected) {
           await admin.from('vendors').update({ evolution_connected: true, evolution_disconnected_at: null, evolution_alerted_at: null }).eq('id', vendor.id);
         }
-        return json({ connected: true, qr: null });
+        const connectedPhone = await syncConnectedPhone(admin, EVOLUTION_API_URL, EVOLUTION_API_KEY, vendor.evolution_instance_id);
+        return json({ connected: true, qr: null, connected_phone: connectedPhone });
       }
 
       // Aún sin escanear: el QR de Baileys caduca en ~1 min, se pide uno vigente.
@@ -183,9 +185,15 @@ Deno.serve(async (req: Request) => {
         hook.status >= 300
           ? null
           : Boolean(cfg?.enabled !== false && String(cfg?.url ?? '').includes('/functions/v1/whatsapp-handler') && events.includes('MESSAGES_UPSERT'));
+      const evolutionState = state.status >= 300 ? null : (state.data?.instance?.state ?? null);
+      // Canales ya conectados antes de existir connected_phone: se completa aquí.
+      const connectedPhone = evolutionState === 'open'
+        ? await syncConnectedPhone(admin, EVOLUTION_API_URL, EVOLUTION_API_KEY, vendor.evolution_instance_id)
+        : null;
       return json({
-        evolution_state: state.status >= 300 ? null : (state.data?.instance?.state ?? null),
+        evolution_state: evolutionState,
         webhook_ok: webhookOk,
+        connected_phone: connectedPhone,
       });
     }
 
